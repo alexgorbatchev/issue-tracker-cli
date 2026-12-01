@@ -3,27 +3,32 @@
 
 ## issue-tracker skill
 
-Prints how to install this skill. It takes no arguments.
+Prints how to install this skill.
+
+
+## issue-tracker skill install <dir>
+
+Downloads this skill and its references with Git into `<dir>/issue-tracker`, creating missing parent directories, and prints `installed: <path>`. Fails when `<dir>` already holds an `issue-tracker` entry.
 
 
 ## issue-tracker completion bash
 
-Generates the bash completion script. `--no-descriptions` bool leaves out descriptions.
+Generates the bash completion script. `--no-descriptions` bool, default false, leaves out descriptions.
 
 
 ## issue-tracker completion fish
 
-Generates the fish completion script. `--no-descriptions` bool leaves out descriptions.
+Generates the fish completion script. `--no-descriptions` bool, default false, leaves out descriptions.
 
 
 ## issue-tracker completion powershell
 
-Generates the PowerShell completion script. `--no-descriptions` bool leaves out descriptions.
+Generates the PowerShell completion script. `--no-descriptions` bool, default false, leaves out descriptions.
 
 
 ## issue-tracker completion zsh
 
-Generates the zsh completion script. `--no-descriptions` bool leaves out descriptions.
+Generates the zsh completion script. `--no-descriptions` bool, default false, leaves out descriptions.
 
 
 ## issue-tracker help [command]

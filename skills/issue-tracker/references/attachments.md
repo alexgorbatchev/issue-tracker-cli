@@ -31,7 +31,7 @@ Deletes files of that ticket from the attachments release, then replaces their l
 
 Prints the names of attachment release files that their ticket no longer links to, one per line, which a failed write after an upload or an edit that dropped a link leaves behind. A file counts as linked when a link to it appears in its ticket's body or comments. Without `--yes`, deletes nothing and warns with the count. Files whose names this tool did not write are never listed. Reads tickets 50 per request.
 
-- `--yes` bool: delete the listed files.
+- `--yes` bool, default false: delete the listed files.
 
 
 ## issue-tracker issue attachment pull <number>

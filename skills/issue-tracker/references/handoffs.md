@@ -53,4 +53,4 @@ Gives back a handoff that `handoff take` closed, so the next agent can take it a
 Closes the project's open handoff as not planned without claiming it, and frees the slot so that a new handoff can be created. Prints `dropped handoff #<number> in <project>: <title>`. Fails with `no open handoff in <project>` when there is none, leaving the slot alone, because a create that has taken the slot but not yet created its ticket also has no open handoff.
 
 - `--reason` string: why the handoff is dropped, posted as a comment.
-- `--free-slot` bool: with no open handoff, free the slot that a create which failed partway left behind, and print `freed the handoff slot of <project>, which held no open handoff`. Use it only when no `handoff create` for the project is running.
+- `--free-slot` bool, default false: with no open handoff, free the slot that a create which failed partway left behind, and print `freed the handoff slot of <project>, which held no open handoff`. Use it only when no `handoff create` for the project is running.

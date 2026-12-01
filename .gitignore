@@ -1,23 +1,13 @@
-# Binaries
-bin/
-/issue-tracker
-/issue-tracker-cli
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-
-# Directories and temporary files
-.tmp/
+/target/
+/bin/
+/.tmp/
+/.cache/
 /.state/
-.workspaces/
-.codegraph/
-.cache/
-.pi-subagents/
-dist/
-build/
-coverage.out
+/.workspaces/
+/.codegraph/
+/.pi-subagents/
+*.sqlite-wal
+*.sqlite-shm
 
 # OS / Editor files
 .DS_Store
