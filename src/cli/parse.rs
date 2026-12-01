@@ -148,9 +148,11 @@ pub fn find<'a>(root: &'a Spec, args: &[String]) -> (&'a Spec, Vec<&'static str>
 pub fn parse<'a>(root: &'a Spec, args: &[String]) -> Result<Request<'a>> {
     let (spec, path, rest) = find(root, args);
     let flags = spec.all_flags();
-    let matches = definition(spec, &flags)
+    let definition = definition(spec, &flags);
+    let matches = definition
+        .clone()
         .try_get_matches_from(&rest)
-        .map_err(|error| Error::Message(explain(&error, &flags, &rest)))?;
+        .map_err(|error| Error::Message(first_mistake(&definition, error, &flags, &rest)))?;
     let invocation = Invocation {
         spec,
         args: matches
@@ -271,45 +273,90 @@ fn numbers(value: &str) -> Result<Vec<i64>, String> {
         .collect()
 }
 
-/// Say what is wrong with a command line's flags.
-fn explain(error: &clap::Error, flags: &[Flag], args: &[String]) -> String {
-    let context = |kind| match error.get(kind) {
+/// Say what the first mistake in a command line's flags is. The shortest part of the line
+/// that holds a mistake ends with it.
+fn first_mistake(
+    definition: &Command,
+    whole: clap::Error,
+    flags: &[Flag],
+    args: &[String],
+) -> String {
+    for end in 1..args.len() {
+        let part = &args[..end];
+        match definition.clone().try_get_matches_from(part) {
+            // The next argument may be the value a flag still needs.
+            Err(error) if !needs_value(&error, flags) => return explain(&error, flags, part),
+            _ => {}
+        }
+    }
+    explain(&whole, flags, args)
+}
+
+fn needs_value(error: &clap::Error, flags: &[Flag]) -> bool {
+    error.kind() == ErrorKind::InvalidValue
+        && invalid_flag(error, flags).is_some_and(|flag| flag.kind != Kind::Switch)
+}
+
+fn context(error: &clap::Error, kind: ContextKind) -> String {
+    match error.get(kind) {
         Some(ContextValue::String(text)) => text.clone(),
         _ => String::new(),
-    };
-    let shown = context(ContextKind::InvalidArg);
+    }
+}
+
+/// The flag an error is about, if it is a known one.
+fn invalid_flag<'a>(error: &clap::Error, flags: &'a [Flag]) -> Option<&'a Flag> {
+    let shown = context(error, ContextKind::InvalidArg);
     let name = shown
         .trim_start_matches('-')
         .split([' ', '=', '['])
-        .next()
-        .unwrap_or_default();
-    let flag = flags.iter().find(|flag| flag.name == name);
-    match (error.kind(), flag) {
-        (ErrorKind::UnknownArgument, _) if shown.starts_with("--") => {
-            let bad = args
-                .iter()
-                .find(|arg| arg.starts_with("---") || arg.starts_with("--="));
-            match bad {
-                Some(arg) if name.is_empty() || shown.starts_with("---") => {
-                    format!("bad flag syntax: {arg}")
-                }
-                _ => format!("unknown flag: {shown}"),
-            }
+        .next()?;
+    flags.iter().find(|flag| flag.name == name)
+}
+
+/// The unknown letter in an argument such as -xyz, if it has one.
+fn unknown_letter(arg: &str, flags: &[Flag]) -> Option<String> {
+    let mut letters = arg.strip_prefix('-')?;
+    if letters.starts_with('-') {
+        return None;
+    }
+    while let Some(letter) = letters.chars().next() {
+        if !flags.iter().any(|flag| flag.short == Some(letter)) {
+            // Only the first byte of a letter is looked at.
+            let shown = char::from(letters.as_bytes()[0]);
+            return Some(format!("unknown shorthand flag: '{shown}' in -{letters}"));
         }
-        (ErrorKind::UnknownArgument, _) => {
-            let short = name.chars().next().unwrap_or_default();
-            let letters = args
-                .iter()
-                .filter(|arg| arg.starts_with('-') && !arg.starts_with("--"))
-                .find_map(|arg| arg.find(short).map(|start| &arg[start..]))
-                .unwrap_or(name);
-            format!("unknown shorthand flag: '{short}' in -{letters}")
+        letters = &letters[letter.len_utf8()..];
+        if letters.len() > 1 && letters.starts_with('=') {
+            return None;
+        }
+    }
+    None
+}
+
+/// Say what is wrong with a command line that ends with its mistake.
+fn explain(error: &clap::Error, flags: &[Flag], args: &[String]) -> String {
+    let last = args.last().map_or("", String::as_str);
+    let about = invalid_flag(error, flags);
+    if about.is_none_or(|flag| flag.kind == Kind::Switch)
+        && let Some(unknown) = unknown_letter(last, flags)
+    {
+        return unknown;
+    }
+    match (error.kind(), about) {
+        (ErrorKind::UnknownArgument, _) if last.starts_with("--") => {
+            let name = last[2..].split('=').next().unwrap_or_default();
+            if name.is_empty() || name.starts_with('-') {
+                format!("bad flag syntax: {last}")
+            } else {
+                format!("unknown flag: --{name}")
+            }
         }
         (ErrorKind::InvalidValue, Some(flag)) if flag.kind != Kind::Switch => {
             format!("flag needs an argument: --{}", flag.name)
         }
         (_, Some(flag)) => {
-            let value = context(ContextKind::InvalidValue);
+            let value = context(error, ContextKind::InvalidValue);
             let reason = match flag.kind {
                 Kind::Switch => switch(&value).err(),
                 Kind::Number => number(&value).err(),
@@ -411,7 +458,7 @@ mod tests {
 
     #[test]
     fn mistakes_get_their_own_message() {
-        let cases: [(&[&str], &str); 28] = [
+        let cases: [(&[&str], &str); 39] = [
             (&["nope"], "unknown command \"nope\" for \"issue-tracker\""),
             (
                 &["issue", "list", "x"],
@@ -494,6 +541,50 @@ mod tests {
             ),
             (&["--help", "--nope"], "unknown flag: --nope"),
             (&["skill", "install"], "accepts 1 arg(s), received 0"),
+            (
+                &["issue", "list", "-="],
+                "unknown shorthand flag: '=' in -=",
+            ),
+            (
+                &["issue", "list", "-=x"],
+                "unknown shorthand flag: '=' in -=x",
+            ),
+            (
+                &["issue", "list", "-hx"],
+                "unknown shorthand flag: 'x' in -x",
+            ),
+            (
+                &["issue", "list", "-h="],
+                "unknown shorthand flag: '=' in -=",
+            ),
+            (
+                &["issue", "list", "-é"],
+                "unknown shorthand flag: 'Ã' in -é",
+            ),
+            (
+                &["issue", "list", "--limit", "x", "--nope"],
+                "invalid argument \"x\" for \"--limit\" flag: strconv.ParseInt: parsing \"x\": invalid syntax",
+            ),
+            (
+                &["issue", "list", "--nope", "--limit", "x"],
+                "unknown flag: --nope",
+            ),
+            (
+                &["issue", "list", "--limit", "-x", "-y"],
+                "invalid argument \"-x\" for \"--limit\" flag: strconv.ParseInt: parsing \"-x\": invalid syntax",
+            ),
+            (
+                &["issue", "list", "-x", "---y"],
+                "unknown shorthand flag: 'x' in -x",
+            ),
+            (
+                &["issue", "list", "--ready=a", "--stale=b"],
+                "invalid argument \"a\" for \"--ready\" flag: strconv.ParseBool: parsing \"a\": invalid syntax",
+            ),
+            (
+                &["issue", "list", "--limit", "--nope", "--label"],
+                "invalid argument \"--nope\" for \"--limit\" flag: strconv.ParseInt: parsing \"--nope\": invalid syntax",
+            ),
         ];
         for (line, want) in cases {
             assert_eq!(read(line).unwrap_err(), want, "{line:?}");

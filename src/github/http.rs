@@ -4,7 +4,7 @@
 use crate::{
     cancel::Cancel,
     error::{Error, HttpError, Result, SECONDARY_LIMIT_TEXT, reset_time},
-    github::sanitize,
+    github::{proxy::Proxies, sanitize},
     text,
 };
 use regex::Regex;
@@ -78,6 +78,8 @@ pub struct Response {
     pub headers: HeaderMap,
     pub url: Url,
     pub body: ResponseBody,
+    /// Stops reading the body.
+    pub cancel: Cancel,
 }
 
 pub enum ResponseBody {
@@ -101,11 +103,13 @@ impl Response {
         match &mut self.body {
             ResponseBody::Bytes(bytes) if bytes.is_empty() => Ok(None),
             ResponseBody::Bytes(bytes) => Ok(Some(std::mem::take(bytes))),
-            ResponseBody::Stream(stream) => Ok(stream
-                .chunk()
-                .await
-                .map_err(|error| Error::message(cause(&error)))?
-                .map(|chunk| chunk.to_vec())),
+            ResponseBody::Stream(stream) => tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => Err(Error::Interrupted(self.cancel.reason())),
+                chunk = stream.chunk() => Ok(chunk
+                    .map_err(|error| Error::message(cause(&error)))?
+                    .map(|chunk| chunk.to_vec())),
+            },
         }
     }
 
@@ -124,15 +128,21 @@ pub trait Transport {
 }
 
 /// The live transport.
-pub struct Network(reqwest::Client);
+pub struct Network {
+    client: reqwest::Client,
+    proxies: Proxies,
+}
 
 impl Network {
     pub fn new() -> Result<Self> {
+        let proxies = Proxies::from_env();
+        let chosen = proxies.clone();
         reqwest::Client::builder()
+            .proxy(reqwest::Proxy::custom(move |url| chosen.of(url)))
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(30))
             .build()
-            .map(Self)
+            .map(|client| Self { client, proxies })
             .map_err(|error| Error::message(format!("creating GitHub client: {}", cause(&error))))
     }
 }
@@ -152,8 +162,9 @@ fn cause(error: &(dyn std::error::Error + 'static)) -> String {
 impl Transport for Network {
     fn send<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Response>> {
         Box::pin(async move {
+            self.proxies.check(&request.url)?;
             let mut builder = self
-                .0
+                .client
                 .request(request.method.clone(), request.url.clone())
                 .headers(request.headers.clone());
             match &request.body {
@@ -175,6 +186,7 @@ impl Transport for Network {
                 headers: response.headers().clone(),
                 url: request.url.clone(),
                 body: ResponseBody::Stream(response),
+                cancel: Cancel::default(),
             })
         })
     }
@@ -228,7 +240,8 @@ impl Limited {
 
     async fn send(&self, request: &Request) -> Result<Response> {
         for attempt in 0.. {
-            let response = self.until_cancelled(self.next.send(request)).await?;
+            let mut response = self.until_cancelled(self.next.send(request)).await?;
+            response.cancel = self.cancel.clone();
             let (response, wait) = self.retry_delay(response, attempt).await?;
             let Some(wait) = wait else {
                 return Ok(response);
@@ -288,6 +301,7 @@ impl Limited {
             headers,
             url,
             body: ResponseBody::Bytes(body),
+            cancel: self.cancel.clone(),
         };
         Ok((response, limited.then_some(SECONDARY_LIMIT_WAIT << attempt)))
     }
@@ -508,11 +522,15 @@ static JSON_TYPE: LazyLock<Regex> =
 async fn body(response: Response) -> Result<Vec<u8>> {
     let json = JSON_TYPE.is_match(response.content_type());
     let bytes = response.bytes().await?;
-    Ok(if json { sanitize::json(&bytes) } else { bytes })
+    if json {
+        return sanitize::json(&bytes);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned().into_bytes())
 }
 
 pub fn parse_json(body: &[u8]) -> Result<Value> {
-    serde_json::from_slice(body).map_err(|error| json_error(body, &error))
+    let body = sanitize::surrogates(body);
+    serde_json::from_slice(&body).map_err(|error| json_error(&body, &error))
 }
 
 pub fn json_error(body: &[u8], error: &serde_json::Error) -> Error {
@@ -561,7 +579,7 @@ pub async fn http_error(response: Response) -> HttpError {
             return error;
         }
     };
-    let Ok(refusal) = serde_json::from_slice::<Refusal>(&bytes) else {
+    let Ok(refusal) = serde_json::from_slice::<Refusal>(&sanitize::surrogates(&bytes)) else {
         return error;
     };
     let mut messages: Vec<String> = refusal

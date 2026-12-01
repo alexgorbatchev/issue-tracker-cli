@@ -3,12 +3,12 @@
 use crate::{
     error::{Error, Result},
     github::gh::{self, variable},
-    text,
+    process, text,
 };
 use regex::Regex;
 use std::{
     collections::HashMap,
-    process::{Command, Output, Stdio},
+    process::{Output, Stdio},
     sync::LazyLock,
 };
 
@@ -140,7 +140,7 @@ impl Remote {
 fn git(args: &[&str]) -> Result<Output> {
     let path = gh::look_up("git")
         .map_err(|error| error.wrap("could not find git executable in PATH. error: ", ""))?;
-    let output = Command::new(&path)
+    let output = process::command(&path)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -229,7 +229,7 @@ impl Aliases {
 }
 
 fn resolve(host: &str) -> Option<String> {
-    let output = Command::new(gh::look_up("ssh").ok()?)
+    let output = process::command(gh::look_up("ssh").ok()?)
         .args(["-G", host])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -326,7 +326,7 @@ pub fn missing_reason(error: &Error) -> Error {
         return folded.into();
     }
     // git's messages are translated, and this one is matched.
-    let probe = Command::new("git")
+    let probe = process::command("git")
         .args(["rev-parse", "--git-dir"])
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -343,7 +343,7 @@ pub fn missing_reason(error: &Error) -> Error {
         }
         Ok(_) => {}
     }
-    let listed = Command::new("git")
+    let listed = process::command("git")
         .arg("remote")
         .stdin(Stdio::null())
         .output();
@@ -363,7 +363,7 @@ pub fn current_dir() -> String {
     if variable("GH_REPO").is_some() {
         return String::new();
     }
-    let output = Command::new("git")
+    let output = process::command("git")
         .args(["rev-parse", "--show-prefix"])
         .stdin(Stdio::null())
         .output();

@@ -6,7 +6,7 @@
 mod support;
 
 use std::{process::Stdio, time::Duration};
-use support::{GitHub, Machine, Outcome, Setup, binary};
+use support::{GitHub, Machine, Outcome, Route, Setup, binary};
 use tokio::{io::AsyncReadExt, net::TcpListener};
 
 fn setup(args: &[&str]) -> Setup {
@@ -55,6 +55,230 @@ async fn signals_cancel_a_request_in_flight() {
             )
         );
     }
+}
+
+const PARTS: &str = "isPrivate issue(number: $number)";
+
+/// Run a command whose answer never ends, and interrupt it once the request is in.
+async fn interrupt(args: &[&str], routes: Vec<Route>, stalled: &str, files: &[&str]) -> Outcome {
+    let mut setup = setup(args);
+    setup.env.insert("AGENT".into(), "1".into());
+    for file in files {
+        setup.files.insert((*file).into(), "text".into());
+    }
+    let github = GitHub::start(routes).await;
+    let machine = Machine::new(&setup);
+    let child = machine
+        .command(&binary(), &setup, github.port)
+        .spawn()
+        .unwrap();
+    let asked = || {
+        github
+            .requests()
+            .iter()
+            .any(|request| request.to_string().contains(stalled))
+    };
+    while !asked() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Let the start of the answer arrive.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let pid = child.id().unwrap().to_string();
+    std::process::Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .unwrap();
+    let output = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output())
+        .await
+        .expect("the run goes on after an interrupt")
+        .unwrap();
+    Outcome {
+        status: output.status.code(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn signals_cancel_an_answer_that_stalls() {
+    let stall = |matches: &str, status, body: &str| {
+        Route::new(matches, status, body).header("Content-Length", "9999")
+    };
+    let release = || Route::new("releases/tags", 200, r#"{"id":5}"#);
+    let refused = "{\"message\":\"no\"";
+    let link = r#"{"data":{"repository":{"isPrivate":true,"n1":{"id":"I1","number":1,"body":"https://github.com/user-attachments/assets/abc"}}}}"#;
+    let cases: [(&[&str], Vec<Route>, &str, &str); 6] = [
+        (
+            &["issue", "release", "1"],
+            vec![stall(PARTS, 200, "{\"data\"")],
+            PARTS,
+            "reading ticket #1: interrupt signal received",
+        ),
+        (
+            &["issue", "release", "1"],
+            vec![stall(PARTS, 403, refused)],
+            PARTS,
+            "reading ticket #1: Post \"https://api.github.com/graphql\": reading GitHub response: interrupt signal received",
+        ),
+        (
+            &["issue", "release", "1"],
+            vec![stall(PARTS, 500, refused)],
+            PARTS,
+            "reading ticket #1: HTTP 500: interrupt signal received (https://api.github.com/graphql)",
+        ),
+        (
+            &["issue", "comment", "add", "1", "--attach", "run.log"],
+            vec![release(), stall("POST uploads", 201, "{\"id\"")],
+            "uploads",
+            "uploading run.log: interrupt signal received",
+        ),
+        (
+            &["issue", "comment", "add", "1", "--attach", "run.log"],
+            vec![release(), stall("POST uploads", 500, refused)],
+            "uploads",
+            "uploading run.log: HTTP 500: {\"message\":\"no\"",
+        ),
+        (
+            &["issue", "attachment", "pull", "1"],
+            vec![
+                Route::new("subIssues(first", 200, link),
+                stall("GET github.com", 200, "part"),
+            ],
+            "user-attachments/assets/abc\"",
+            "writing attachment: interrupt signal received",
+        ),
+    ];
+    for (args, routes, stalled, want) in cases {
+        let done = interrupt(args, routes, stalled, &["run.log"]).await;
+        assert_eq!(done.stderr, format!("ERR: {want}\n"));
+        assert_eq!(done.status, Some(1));
+    }
+}
+
+async fn through(variables: &[(&str, &str)]) -> (Outcome, Vec<String>) {
+    let github = GitHub::start(vec![Route::new("issues(first: 100", 200, "{}")]).await;
+    let mut setup = setup(&["issue", "list", "--all-projects"]);
+    setup.env.insert("AGENT".into(), "1".into());
+    setup.env.insert("HTTPS_PROXY".into(), String::new());
+    // A name that no resolver knows keeps a run without a proxy on this machine.
+    setup.hosts = Some("github.com:\n    api_host: api.invalid\n".into());
+    for (name, value) in variables {
+        if *name == "HOST" {
+            setup.hosts = Some(format!("github.com:\n    api_host: {value}\n"));
+            continue;
+        }
+        let value = value.replace("PROXY", &format!("127.0.0.1:{}", github.port));
+        setup.env.insert((*name).into(), value);
+    }
+    let done = Machine::new(&setup).run(&binary(), &setup, &github).await;
+    (done.unwrap(), github.proxied())
+}
+
+#[tokio::test]
+async fn proxies_come_from_the_variables_that_name_them() {
+    let cases: [(&[(&str, &str)], &str); 9] = [
+        (&[("HTTPS_PROXY", "http://PROXY")], "http api.invalid:443"),
+        (&[("HTTPS_PROXY", "PROXY")], "http api.invalid:443"),
+        (&[("https_proxy", "http://PROXY")], "http api.invalid:443"),
+        (
+            &[
+                ("HTTPS_PROXY", "http://PROXY"),
+                ("https_proxy", "http://127.0.0.1:1"),
+            ],
+            "http api.invalid:443",
+        ),
+        (
+            &[("HTTPS_PROXY", "http://us%20er:p%40ss@PROXY")],
+            "http api.invalid:443 Basic dXMgZXI6cEBzcw==",
+        ),
+        (
+            &[("HTTPS_PROXY", "socks5://PROXY")],
+            "socks5 api.invalid:443",
+        ),
+        (
+            &[("HTTPS_PROXY", "socks5h://PROXY")],
+            "socks5 api.invalid:443",
+        ),
+        (
+            &[("HTTPS_PROXY", "socks5://user:pass@PROXY")],
+            "socks5 user pass api.invalid:443",
+        ),
+        (
+            &[
+                ("HTTPS_PROXY", "http://PROXY"),
+                ("ALL_PROXY", "http://127.0.0.1:1"),
+                ("NO_PROXY", "example.com"),
+            ],
+            "http api.invalid:443",
+        ),
+    ];
+    for (variables, want) in cases {
+        let (done, proxied) = through(variables).await;
+        assert_eq!(done.status, Some(0), "{variables:?} {}", done.stderr);
+        assert_eq!(proxied, [want], "{variables:?}");
+    }
+}
+
+#[tokio::test]
+async fn other_settings_name_no_proxy() {
+    // The proxy that would be used in their place refuses, so nothing leaves this
+    // machine.
+    let dead = "http://127.0.0.1:1";
+    for other in ["ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] {
+        let (done, proxied) = through(&[(other, "http://PROXY"), ("HTTPS_PROXY", dead)]).await;
+        assert_eq!(done.status, Some(1), "{other}");
+        assert!(proxied.is_empty(), "{other} {proxied:?}");
+        // Loopback addresses have no proxy, so this run finds nothing listening there.
+        let (done, proxied) = through(&[(other, "http://PROXY"), ("HOST", "127.0.0.2")]).await;
+        assert_eq!(done.status, Some(1), "{other}");
+        assert!(proxied.is_empty(), "{other} {proxied:?}");
+    }
+}
+
+/// Run a shell line in which $TOOL is the binary.
+async fn shell(line: &str, setup: &Setup, github: &GitHub) -> Outcome {
+    let mut setup = setup.clone();
+    setup
+        .env
+        .insert("TOOL".into(), binary().display().to_string());
+    setup.args = vec!["-c".into(), line.into()];
+    Machine::new(&setup)
+        .run("/bin/sh".as_ref(), &setup, github)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_ignored_child_signal_keeps_exit_statuses() {
+    let mut setup = setup(&[]);
+    setup.token.clear();
+    setup.gh = Some("echo ghtok".into());
+    setup.env.insert("AGENT".into(), "1".into());
+    let github = GitHub::start(vec![Route::new("issues(first: 100", 200, "{}")]).await;
+    // Shells do not pass on an ignored SIGCHLD, so env sets it.
+    let line = r#"exec env --ignore-signal=CHLD "$TOOL" issue list --all-projects"#;
+    let done = shell(line, &setup, &github).await;
+    assert_eq!((done.status, done.stderr.as_str()), (Some(0), ""));
+    let sent = &github.requests()[0]["headers"]["authorization"];
+    assert_eq!(sent, "token ghtok");
+}
+
+#[tokio::test]
+async fn a_low_limit_on_open_files_is_raised_for_the_run_alone() {
+    let mut setup = setup(&[]);
+    setup.env.insert("AGENT".into(), "1".into());
+    let routes = || vec![Route::new("issues(first: 100", 200, "{}")];
+    let github = GitHub::start(routes()).await;
+    let line = r#"ulimit -Sn 8; exec "$TOOL" issue list --all-projects"#;
+    let done = shell(line, &setup, &github).await;
+    assert_eq!((done.status, done.stderr.as_str()), (Some(0), ""));
+
+    setup.token.clear();
+    setup.gh = Some("ulimit -Sn >> \"$root/gh.log\"; echo ghtok".into());
+    let github = GitHub::start(routes()).await;
+    let done = shell(&line.replace(" 8;", " 16;"), &setup, &github).await;
+    assert_eq!((done.status, done.stderr.as_str()), (Some(0), ""));
+    assert!(done.gh.ends_with("\n16\n"), "{}", done.gh);
 }
 
 #[tokio::test]
@@ -228,4 +452,46 @@ async fn a_skill_is_not_installed_over_another() {
     let done = run(&setup).await;
     assert_eq!(done.status, Some(1));
     assert!(done.stderr.starts_with("[ERROR] "), "{}", done.stderr);
+}
+
+#[test]
+fn a_partly_published_release_can_be_published_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    for i in 0..6 {
+        std::fs::write(at(&format!("{i}.tar.gz")), "x").unwrap();
+        std::fs::write(at(&format!("{i}.zip")), "x").unwrap();
+    }
+    std::fs::write(at("notes"), "Notes").unwrap();
+    let publish = || {
+        std::process::Command::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/publish-release.sh"
+        ))
+        .args(["o/r", "v1", "notes"])
+        .current_dir(&dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .status()
+        .unwrap()
+        .success()
+    };
+    // The first upload stops partway. GitHub refuses a second release of a tag.
+    let gh = r#"#!/bin/sh
+case "$2" in
+view) [ -e release ] ;;
+create) [ ! -e release ] && touch release ;;
+upload) [ -e tried ] && case "$*" in *checksums.txt*--clobber*) touch uploaded ;; esac || { touch tried; exit 1; } ;;
+edit) [ -e uploaded ] && case "$*" in *--draft=false*) touch published ;; esac ;;
+esac
+"#;
+    support::script(&at("gh"), gh);
+    assert!(!publish());
+    assert!(!at("published").exists());
+    assert!(publish() && at("published").exists());
+    // Publishing a finished release again changes nothing.
+    assert!(publish());
+    let sums = std::fs::read_to_string(at("checksums.txt")).unwrap();
+    assert_eq!(sums.lines().count(), 12);
+    std::fs::remove_file(at("0.zip")).unwrap();
+    assert!(!publish());
 }

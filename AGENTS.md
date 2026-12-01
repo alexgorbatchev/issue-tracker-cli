@@ -15,15 +15,16 @@ CLI that manages projects and tickets held in one private GitHub repository, wit
 - **Run CLI in Agent Mode:** `just run-ai [args...]` (`AGENT=1`)
 - **Run Tests:** `just test`
 - **Check Coverage:** `just coverage` (fails under 90% line or function coverage)
-- **Run Static Analysis & Tests:** `just check` (formatting, Clippy with warnings as errors, tests, and coverage; CI and the release workflow run it)
+- **Run Static Analysis & Tests:** `just check` (formatting, Clippy with warnings as errors, tests, and coverage; CI and the release workflow run it; CI also lints and tests on macOS and Windows, and its `build` job is the check `main` requires)
 - **Run Linter / Static Analysis:** `just lint` (Clippy)
 - **Format Source Code:** `just fmt`
+- **Publishing:** `scripts/publish-release.sh` publishes a release and can be repeated after a partial failure.
 - **Record Runs:** `PARITY_RECORD=1 cargo test --test parity` rewrites `tests/parity/scenarios.json` after a deliberate behavior change. Review the difference.
 - **Release:** set the version in `Cargo.toml` and push an annotated `vX.Y.Z` tag with release notes. `.github/workflows/release.yml` repeats the CI checks and publishes the archives with `checksums.txt`; running it by hand builds them without publishing.
 
 ## Setup & Environment
 - **Prerequisites:** Rust, `just`, `cargo-llvm-cov`, Git, and `gh` for image and video uploads and for the `account` and `agent_account` settings.
-- **Temporary Files:** Temporary file operations use `.tmp/` within the project root. It is shared by concurrent sessions and tools, so each task creates its own child, such as with `mktemp -d .tmp/<task>.XXXXXX`, and removes only that child. No recipe removes `.tmp/` itself; `just clean` removes only build outputs.
+- **Temporary Files:** Temporary file operations use `.tmp/` within the project root. It is shared by concurrent sessions and tools, so each task creates its own child, such as with `mktemp -d .tmp/<task>.XXXXXX`, and removes only that child. No recipe removes `.tmp/` itself.
 - **Layout:** `src/cli/` holds commands and output, `src/tracker/` holds GitHub operations, `src/github/` holds HTTP, the GitHub CLI's login, and the current repository, `src/config.rs` resolves settings, `tests/support/` runs the built binary against a local GitHub, and `skills/issue-tracker/` holds the agent skill.
 - **History:** The last Go revision is on the `go-legacy` branch. Its metadata caches and configuration must keep working, and caches this tool writes stay byte for byte the same as its.
 

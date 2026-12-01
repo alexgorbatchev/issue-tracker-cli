@@ -125,6 +125,7 @@ impl Transport for GitHub {
                     .collect(),
                 url: request.url.clone(),
                 body: ResponseBody::Bytes(answer.body.into_bytes()),
+                cancel: Cancel::default(),
             })
         })
     }

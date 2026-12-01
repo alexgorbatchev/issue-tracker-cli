@@ -121,7 +121,7 @@ pub fn os_reason(error: &io::Error) -> String {
     };
     let mut chars = text.chars();
     match chars.next() {
-        Some(first) if error.raw_os_error().is_some() => {
+        Some(first) if cfg!(unix) && error.raw_os_error().is_some() => {
             first.to_lowercase().collect::<String>() + chars.as_str()
         }
         _ => text.to_owned(),
@@ -176,6 +176,77 @@ pub fn slash_base(path: &str) -> &str {
         return "/";
     }
     trimmed.rsplit('/').next().unwrap_or(trimmed)
+}
+
+/// The shortest equivalent of a path of this system.
+pub fn clean_native(path: &str) -> String {
+    if cfg!(windows) {
+        clean_windows(path)
+    } else {
+        clean(path, '/')
+    }
+}
+
+/// The shortest equivalent of a Windows path, written with backslashes. A drive or share
+/// at its start stays whole.
+fn clean_windows(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    let (volume, rest) = path.split_at(windows_volume(&path));
+    if rest.is_empty() {
+        // A share names its root by itself.
+        return if volume.len() > 1 && volume.starts_with(r"\\") {
+            path
+        } else {
+            format!("{volume}.")
+        };
+    }
+    let cleaned = clean(rest, '\\');
+    // What is left must not turn into a drive or a device.
+    let guard = if !volume.is_empty() || rest.starts_with(&cleaned) {
+        ""
+    } else if cleaned
+        .split('\\')
+        .next()
+        .is_some_and(|part| part.contains(':'))
+    {
+        r".\"
+    } else if cleaned.starts_with(r"\??\") || cleaned == r"\??" {
+        r"\."
+    } else {
+        ""
+    };
+    format!("{volume}{guard}{cleaned}")
+}
+
+/// The length of the drive or share a Windows path starts with.
+fn windows_volume(path: &str) -> usize {
+    let bytes = path.as_bytes();
+    let share = |start: usize| {
+        let parts = path.get(start..).unwrap_or_default();
+        parts
+            .match_indices('\\')
+            .nth(1)
+            .map_or(path.len(), |(end, _)| start + end)
+    };
+    let starts = |prefix: &str| {
+        path.get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+            && bytes.get(prefix.len()).is_none_or(|byte| *byte == b'\\')
+    };
+    if bytes.get(1) == Some(&b':') {
+        2
+    } else if bytes.first() != Some(&b'\\') {
+        0
+    } else if starts(r"\\.\UNC") {
+        share(8)
+    } else if starts(r"\\.") || starts(r"\\?") || starts(r"\??") {
+        let device = path.get(4..).unwrap_or_default();
+        device.find('\\').map_or(path.len(), |end| 4 + end)
+    } else if bytes.get(1) == Some(&b'\\') {
+        share(2)
+    } else {
+        0
+    }
 }
 
 /// The shortest equivalent of a path written with `separator`: no empty, "." or
@@ -262,6 +333,71 @@ mod tests {
         }
     }
 
+    #[test]
+    fn windows_paths_keep_their_drive_or_share() {
+        for (path, want) in [
+            ("./run.log", "run.log"),
+            (r"logs\..\run.log", "run.log"),
+            ("a/b\\./c", r"a\b\c"),
+            ("C:/a/../b", r"C:\b"),
+            (r"C:\..\b", r"C:\b"),
+            ("C:", "C:."),
+            ("C:a/../..", "C:.."),
+            ("//server/share/a/../b", r"\\server\share\b"),
+            (r"\\server\share\..\..", r"\\server\share\"),
+            (r"\\server\share", r"\\server\share"),
+            (r"\\server", r"\\server"),
+            (r"\\?\C:\a\..\b", r"\\?\C:\b"),
+            (r"\\.\UNC\server\share\x\..", r"\\.\UNC\server\share\"),
+            (r"\\?\UNC\server\share\x\..\y", r"\\?\UNC\server\share\y"),
+            (r"\a\..\??\c:", r"\.\??\c:"),
+            (r"a\..\c:", r".\c:"),
+            ("", "."),
+            (r"\", r"\"),
+            (r"c:", r"c:."),
+            (r"c:\", r"c:\"),
+            (r"c:\abc", r"c:\abc"),
+            (r"c:abc\..\..\.\.\..\def", r"c:..\..\def"),
+            (r"c:\abc\def\..\..", r"c:\"),
+            (r"c:\..\abc", r"c:\abc"),
+            (r"c:..\abc", r"c:..\abc"),
+            (r"c:\b:\..\..\..\d", r"c:\d"),
+            (r"\", r"\"),
+            (r"/", r"\"),
+            (r"\\i\..\c$", r"\\i\..\c$"),
+            (r"\\i\..\i\c$", r"\\i\..\i\c$"),
+            (r"\\i\..\I\c$", r"\\i\..\I\c$"),
+            (r"\\host\share\foo\..\bar", r"\\host\share\bar"),
+            (r"//host/share/foo/../baz", r"\\host\share\baz"),
+            (r"\\host\share\foo\..\..\..\..\bar", r"\\host\share\bar"),
+            (r"\\.\C:\a\..\..\..\..\bar", r"\\.\C:\bar"),
+            (r"\\.\C:\\\\a", r"\\.\C:\a"),
+            (r"\\a\b\..\c", r"\\a\b\c"),
+            (r"\\a\b", r"\\a\b"),
+            (r".\c:", r".\c:"),
+            (r".\c:\foo", r".\c:\foo"),
+            (r".\c:foo", r".\c:foo"),
+            (r"//abc", r"\\abc"),
+            (r"///abc", r"\\\abc"),
+            (r"//abc//", r"\\abc\\"),
+            (r"\\?\C:\", r"\\?\C:\"),
+            (r"\\?\C:\a", r"\\?\C:\a"),
+            (r"a/../c:", r".\c:"),
+            (r"a\..\c:", r".\c:"),
+            (r"a/../c:/a", r".\c:\a"),
+            (r"a/../../c:", r"..\c:"),
+            (r"foo:bar", r"foo:bar"),
+            (r"/a/../??/a", r"\.\??\a"),
+        ] {
+            assert_eq!(clean_windows(path), want, "{path}");
+        }
+        assert_eq!(
+            clean_native("./a//b/../c"),
+            ["a", "c"].join(std::path::MAIN_SEPARATOR_STR)
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn errors_read_as_the_system_names_them() {
         let missing = std::fs::metadata("/definitely/missing").unwrap_err();

@@ -2,6 +2,7 @@ use cli_command_kit::Mode;
 use issue_tracker_cli::{
     cancel::Cancel,
     cli::{Environment, run},
+    process,
 };
 use std::{
     io::{stderr, stdin, stdout},
@@ -33,8 +34,26 @@ fn cancel_on_signals(cancel: &Cancel) {
     });
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    // Building the runtime already needs what this puts right.
+    process::prepare();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    match runtime {
+        Ok(runtime) => {
+            let code = runtime.block_on(execute());
+            runtime.shutdown_background();
+            code
+        }
+        Err(error) => {
+            eprintln!("[ERROR] {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn execute() -> ExitCode {
     let cancel = Cancel::default();
     cancel_on_signals(&cancel);
     let args: Vec<_> = std::env::args_os()

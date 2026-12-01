@@ -2,14 +2,9 @@
 
 use crate::{
     error::{Error, Result},
-    text,
+    process, text,
 };
-use std::{
-    collections::BTreeSet,
-    env,
-    path::PathBuf,
-    process::{Command, Stdio},
-};
+use std::{collections::BTreeSet, env, path::PathBuf, process::Stdio};
 use yaml_rust2::{Yaml, YamlLoader};
 
 pub const HOST: &str = "github.com";
@@ -121,7 +116,7 @@ pub fn default_token() -> Option<String> {
     if let Some(token) = plain_token(Config::read().as_ref()) {
         return Some(token);
     }
-    let output = Command::new(path().ok()?)
+    let output = process::command(path().ok()?)
         .args(["auth", "token", "--secure-storage", "--hostname", HOST])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -142,7 +137,7 @@ pub fn account_token(account: &str) -> Result<String> {
             "using GitHub account {account} needs the gh binary"
         ))
     })?;
-    let output = Command::new(&path)
+    let output = process::command(&path)
         .args(["auth", "token", "--hostname", HOST, "--user", account])
         .stdin(Stdio::null())
         .output();

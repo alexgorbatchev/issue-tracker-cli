@@ -1,14 +1,14 @@
 //! Files GitHub's attachment endpoint refuses, kept as assets of a prerelease. They are
 //! served only to people with access to the tracker.
 
-use super::{Client, encode, mime};
+use super::{Client, encode, mime, prune};
 use crate::{
     error::{At, Error, Result},
     github::{
         gh,
         http::{Body, Method, Request, parse_json},
     },
-    text::{clean, os_reason, path_error, path_unescape, query_escape, slash_base},
+    text::{clean_native, os_reason, path_error, path_unescape, query_escape, slash_base},
 };
 use regex::{Captures, Regex, escape};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    path::{MAIN_SEPARATOR, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
@@ -91,10 +91,10 @@ impl Client {
         let release = self.attachments_release().await?;
         for file in other {
             let link = self.upload_asset(release, number, &file).await?;
-            let path = clean(&file, MAIN_SEPARATOR);
+            let path = clean_native(&file);
             let mut referenced = false;
             let linked = FILE_REFERENCE.replace_all(&body, |found: &Captures| {
-                if clean(&found[1], MAIN_SEPARATOR) != path {
+                if clean_native(&found[1]) != path {
                     return found[0].to_owned();
                 }
                 referenced = true;
@@ -172,16 +172,23 @@ impl Client {
             .header(ACCEPT, "application/vnd.github+json")?
             .header(AUTHORIZATION, &format!("Bearer {}", self.token))?;
         let place = format!("uploading {file}");
-        let response = self.plain.send(request).await.at(&place)?;
-        let status = response.status;
-        let body = response.bytes().await.at(&place)?;
-        if status != 201 {
+        let mut response = self.plain.send(request).await.at(&place)?;
+        if response.status != 201 {
+            // What arrives of the explanation is shown, however the rest fails.
+            let mut body = Vec::new();
+            while body.len() < 1024
+                && let Ok(Some(chunk)) = response.chunk().await
+            {
+                body.extend(chunk);
+            }
             let shown = String::from_utf8_lossy(&body[..body.len().min(1024)]);
             return Err(Error::message(format!(
-                "{place}: HTTP {status}: {}",
+                "{place}: HTTP {}: {}",
+                response.status,
                 shown.trim()
             )));
         }
+        let body = response.bytes().await.at(&place)?;
         let asset: Asset = super::decode(Some(parse_json(&body).at(&place)?)).at(&place)?;
         Ok(asset.browser_download_url)
     }
@@ -214,10 +221,14 @@ impl Client {
                 "repos/{}/releases/{release}/assets?per_page=100&page={page}",
                 self.repo
             );
-            let assets: Vec<Asset> = self
-                .rest_json(Method::GET, &path, None)
-                .await
-                .at("listing attachments")?;
+            let assets: Vec<Asset> = match self.rest(Method::GET, &path, None).await {
+                Ok(list) => serde_json::from_value(prune(
+                    list.filter(|list| !list.is_null()).unwrap_or(json!([])),
+                ))
+                .map_err(|error| Error::message(format!("json: {error}"))),
+                Err(error) => Err(error),
+            }
+            .at("listing attachments")?;
             let count = assets.len();
             ids.extend(assets.into_iter().map(|asset| (asset.name, asset.id)));
             if count < 100 {
@@ -273,7 +284,7 @@ impl Client {
             )));
         }
         let path = dir.join(name(&response.media_type()));
-        let path = PathBuf::from(clean(&path.to_string_lossy(), MAIN_SEPARATOR));
+        let path = PathBuf::from(clean_native(&path.to_string_lossy()));
         let mut options = std::fs::OpenOptions::new();
         options.create(true).write(true).truncate(true);
         #[cfg(unix)]
@@ -282,8 +293,7 @@ impl Client {
             Error::message(path_error("open", &path, &error)).at("creating attachment file")
         })?;
         let place = "writing attachment";
-        let limited = &self.plain.limited;
-        while let Some(chunk) = limited.until_cancelled(response.chunk()).await.at(place)? {
+        while let Some(chunk) = response.chunk().await.at(place)? {
             std::io::Write::write_all(&mut file, &chunk).map_err(|error| {
                 Error::message(format!("write {}: {}", path.display(), os_reason(&error))).at(place)
             })?;

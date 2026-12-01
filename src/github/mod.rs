@@ -4,5 +4,6 @@
 pub mod fake;
 pub mod gh;
 pub mod http;
+pub mod proxy;
 pub mod repository;
 pub mod sanitize;

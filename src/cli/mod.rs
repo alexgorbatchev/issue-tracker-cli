@@ -14,6 +14,7 @@ use crate::{
     config::{self, Config},
     error::{Error, Result},
     github::{gh, http::Transport},
+    process,
     tracker::{self, Client, CurrentProject, Options, Project, Repo},
 };
 use chrono::{DateTime, Local};
@@ -189,7 +190,7 @@ impl App<'_> {
         }
         let failed = |reason: String| Error::message(format!("refreshing GitHub login: {reason}"));
         let path = gh::path().map_err(|error| failed(error.to_string()))?;
-        let mut command = tokio::process::Command::new(&path);
+        let mut command = tokio::process::Command::from(process::command(&path));
         command
             .args(["auth", "refresh", "--hostname", gh::HOST])
             .args(["--scopes", "project"])

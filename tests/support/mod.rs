@@ -59,6 +59,7 @@ impl Route {
 struct State {
     routes: Vec<(Route, bool)>,
     requests: Vec<Value>,
+    proxied: Vec<String>,
 }
 
 /// A running local GitHub.
@@ -99,6 +100,7 @@ fn identity() -> &'static Identity {
             "uploads.github.com",
             "storage.example.com",
             "api.example.com",
+            "api.invalid",
             "other.github.com",
         ];
         let key = rcgen::KeyPair::generate().unwrap();
@@ -143,7 +145,7 @@ impl GitHub {
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(State {
             routes: routes.into_iter().map(|route| (route, true)).collect(),
-            requests: Vec::new(),
+            ..State::default()
         }));
         let shared = state.clone();
         let server = tokio::spawn(async move {
@@ -162,30 +164,84 @@ impl GitHub {
         }
     }
 
+    /// How clients asked to be connected, and to where.
+    pub fn proxied(&self) -> Vec<String> {
+        self.state.lock().unwrap().proxied.clone()
+    }
+
     pub fn requests(&self) -> Vec<Value> {
         self.state.lock().unwrap().requests.clone()
     }
 }
 
+/// Answer as an HTTP proxy or a SOCKS one, whichever the client speaks.
 async fn connect(stream: TcpStream, state: Arc<Mutex<State>>) -> std::io::Result<()> {
     let mut stream = BufReader::new(stream);
+    let socks = stream.fill_buf().await?.first() == Some(&5);
+    let (proxy, host, reply) = if socks {
+        socks_request(&mut stream).await?
+    } else {
+        connect_request(&mut stream).await?
+    };
+    state.lock().unwrap().proxied.push(proxy);
+    stream.write_all(&reply).await?;
+    let tls = identity().acceptor.accept(stream.into_inner()).await?;
+    serve(BufReader::new(tls), &host, &state).await
+}
+
+async fn connect_request(
+    stream: &mut BufReader<TcpStream>,
+) -> std::io::Result<(String, String, Vec<u8>)> {
     let mut first = String::new();
     stream.read_line(&mut first).await?;
-    let host = first.split(' ').nth(1).unwrap_or_default();
-    let host = host.split(':').next().unwrap_or_default().to_owned();
+    let target = first.split(' ').nth(1).unwrap_or_default().to_owned();
+    let mut proxy = format!("http {target}");
     loop {
         let mut line = String::new();
         stream.read_line(&mut line).await?;
+        if line.to_lowercase().starts_with("proxy-authorization:") {
+            proxy.push_str(line[20..].trim_end());
+        }
         if line.trim().is_empty() {
             break;
         }
     }
-    let mut stream = stream.into_inner();
-    stream
-        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        .await?;
-    let tls = identity().acceptor.accept(stream).await?;
-    serve(BufReader::new(tls), &host, &state).await
+    let host = target.split(':').next().unwrap_or_default().to_owned();
+    let reply = b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec();
+    Ok((proxy, host, reply))
+}
+
+async fn socks_request(
+    stream: &mut BufReader<TcpStream>,
+) -> std::io::Result<(String, String, Vec<u8>)> {
+    async fn counted(stream: &mut BufReader<TcpStream>) -> std::io::Result<Vec<u8>> {
+        let size = stream.read_u8().await?;
+        let mut bytes = vec![0; size.into()];
+        stream.read_exact(&mut bytes).await?;
+        Ok(bytes)
+    }
+    let mut proxy = "socks5".to_owned();
+    stream.read_u8().await?;
+    let password = counted(stream).await?.contains(&2);
+    stream.write_all(&[5, if password { 2 } else { 0 }]).await?;
+    stream.flush().await?;
+    if password {
+        stream.read_u8().await?;
+        for _ in 0..2 {
+            let part = counted(stream).await?;
+            proxy.push_str(&format!(" {}", String::from_utf8_lossy(&part)));
+        }
+        stream.write_all(&[1, 0]).await?;
+        stream.flush().await?;
+    }
+    let mut head = [0; 4];
+    stream.read_exact(&mut head).await?;
+    // Only names are expected, which the proxy resolves.
+    assert_eq!(head[3], 3, "the client resolved the name itself");
+    let host = String::from_utf8_lossy(&counted(stream).await?).into_owned();
+    let port = stream.read_u16().await?;
+    proxy.push_str(&format!(" {host}:{port}"));
+    Ok((proxy, host, vec![5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
 }
 
 async fn serve(
@@ -310,7 +366,7 @@ fn answer(
         .canonical_reason()
         .unwrap_or("Answer");
     let mut response = format!("HTTP/1.1 {} {reason}\r\n", route.status);
-    let mut names = vec!["content-length".to_owned()];
+    let mut names = Vec::new();
     for (name, value) in &route.headers {
         names.push(name.to_lowercase());
         response.push_str(&format!("{name}: {value}\r\n"));
@@ -321,7 +377,10 @@ fn answer(
     let body = if route.status == 204 {
         ""
     } else {
-        response.push_str(&format!("Content-Length: {}\r\n", route.body.len()));
+        // A route that promises more than its body never finishes its answer.
+        if !names.contains(&"content-length".to_owned()) {
+            response.push_str(&format!("Content-Length: {}\r\n", route.body.len()));
+        }
         &route.body
     };
     format!("{response}\r\n{body}").into_bytes()
@@ -536,6 +595,18 @@ impl Machine {
 fn mode(path: &Path) -> String {
     let mode = std::fs::metadata(path).unwrap().permissions().mode();
     format!("{:o}", mode & 0o777)
+}
+
+/// Write a program from another process, so that no thread starts it while it is still
+/// open for writing.
+pub fn script(path: &Path, text: &str) {
+    let status = std::process::Command::new("sh")
+        .args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 /// The binary under test.

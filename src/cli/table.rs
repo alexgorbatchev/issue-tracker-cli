@@ -8,8 +8,15 @@ use unicode_width::UnicodeWidthStr;
 /// The cells around a column's text.
 const PADDING: usize = 2;
 
+/// The cells the widest line of a text takes. Control characters take none.
 fn cells(text: &str) -> usize {
-    text.graphemes(true).map(UnicodeWidthStr::width).sum()
+    let line = |line: &str| -> usize {
+        line.graphemes(true)
+            .filter(|cluster| !cluster.chars().all(char::is_control))
+            .map(UnicodeWidthStr::width)
+            .sum()
+    };
+    text.split('\n').map(line).max().unwrap_or(0)
 }
 
 struct Column {
@@ -49,7 +56,11 @@ pub fn render(header: &[&str], rows: &[Vec<String>], limit: usize) -> String {
         .collect();
     let mut widths: Vec<_> = columns.iter().map(|column| column.max + PADDING).collect();
     let lines = if limit > 0 && total(&widths) > limit {
-        shrink(&columns, &mut widths, limit);
+        // Columns that would fit without their borders keep their widths, and the end
+        // of each line is cut.
+        if widths.iter().sum::<usize>() > limit {
+            shrink(&columns, &mut widths, limit);
+        }
         let mut lines = draw(header, rows, &widths);
         for line in &mut lines {
             *line = cut(line, limit, "");
@@ -277,7 +288,7 @@ impl Wrapper {
                 self.add_line();
             }
             self.word.push_str(cluster);
-            self.word_cells += width;
+            self.word_cells += 1;
             if self.word_cells == self.limit {
                 self.add_word();
             }

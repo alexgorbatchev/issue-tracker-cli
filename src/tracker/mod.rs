@@ -155,12 +155,11 @@ impl Client {
                 gh::default_token().ok_or("not logged in to GitHub: run gh auth login")?
             }
         };
-        let transport = match options.transport {
-            Some(transport) => transport,
-            None => Arc::new(http::Network::new()?),
+        let (transport, api_host): (Arc<dyn Transport>, _) = match options.transport {
+            Some(transport) => (transport, None),
+            None => (Arc::new(http::Network::new()?), gh::api_host()?),
         };
         let limited = Limited::new(transport, options.cancel);
-        let api_host = gh::api_host()?;
         let host = api_host.clone().unwrap_or(format!("api.{}", gh::HOST));
         Ok(Self {
             repo: options.repo,
@@ -195,7 +194,7 @@ impl Client {
             Ok((data, errors)) => {
                 let data = match prune(data) {
                     Value::Null => Ok(T::default()),
-                    data => serde_json::from_value(data),
+                    data => object(data).and_then(serde_json::from_value),
                 };
                 match data {
                     Ok(data) if errors.is_empty() => (data, None),
@@ -225,6 +224,18 @@ impl Client {
         let Some(mut response) = self.api.json(request).await? else {
             return Ok((Value::Null, Vec::new()));
         };
+        let kind = match &response {
+            Value::Object(_) | Value::Null => None,
+            Value::Array(_) => Some("array"),
+            Value::String(_) => Some("string"),
+            Value::Number(_) => Some("number"),
+            Value::Bool(_) => Some("bool"),
+        };
+        if let Some(kind) = kind {
+            return Err(Error::message(format!(
+                "json: cannot unmarshal {kind} into Go value of type api.graphQLResponse"
+            )));
+        }
         let mut part = |name: &str| response.get_mut(name).map(Value::take).unwrap_or_default();
         let errors = match prune(part("errors")) {
             Value::Null => Vec::new(),
@@ -312,11 +323,20 @@ fn prune(value: Value) -> Value {
     }
 }
 
+/// Read an object. A list is refused, which would otherwise pass for its fields in order.
 fn decode<T: DeserializeOwned + Default>(value: Option<Value>) -> Result<T> {
     match prune(value.unwrap_or_default()) {
         Value::Null => Ok(T::default()),
-        value => {
-            serde_json::from_value(value).map_err(|error| Error::message(format!("json: {error}")))
-        }
+        value => object(value)
+            .and_then(serde_json::from_value)
+            .map_err(|error| Error::message(format!("json: {error}"))),
+    }
+}
+
+fn object(value: Value) -> serde_json::Result<Value> {
+    use serde::de::Error as _;
+    match value {
+        Value::Array(_) => Err(serde_json::Error::custom("expected an object, got a list")),
+        value => Ok(value),
     }
 }

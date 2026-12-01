@@ -13,14 +13,15 @@ use crate::{
         gh,
         http::{Body, Method, Request},
     },
-    text::{clean, exit_reason, slash_base},
+    process,
+    text::{clean_native, exit_reason, slash_base},
 };
 use reqwest::header::AUTHORIZATION;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    path::{MAIN_SEPARATOR, Path, PathBuf},
-    process::{Command, Stdio},
+    path::{Path, PathBuf},
+    process::Stdio,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -101,7 +102,7 @@ impl Client {
     async fn run_gh(&self, stdin: Option<String>, args: &[String]) -> Result<()> {
         let path = gh::path().at("uploading attachments needs the gh binary")?;
         let failed = |reason: String| Error::message(format!("uploading attachments: {reason}"));
-        let mut command = tokio::process::Command::new(&path);
+        let mut command = tokio::process::Command::from(process::command(&path));
         command
             .args(args)
             .env("GH_TOKEN", &self.token)
@@ -179,13 +180,13 @@ impl Client {
 /// screenshot. Ignored paths inside a worktree are allowed.
 fn check_outside_worktree(dir: &Path) -> Result<()> {
     let absolute = std::path::absolute(dir)
-        .map(|path| PathBuf::from(clean(&path.to_string_lossy(), MAIN_SEPARATOR)))
+        .map(|path| PathBuf::from(clean_native(&path.to_string_lossy())))
         .map_err(|error| Error::message(error.to_string()).at("resolving attachment directory"))?;
     let Some(existing) = absolute.ancestors().find(|path| path.exists()) else {
         return Ok(());
     };
     let git = |args: &[&std::ffi::OsStr]| {
-        Command::new("git")
+        process::command("git")
             .arg("-C")
             .arg(existing)
             .args(args)

@@ -3,9 +3,10 @@
 use super::{App, Session, output::age, parse::Invocation};
 use crate::{
     error::{Error, Result},
+    process,
     tracker::{self, Handoff, HandoffOptions, Project},
 };
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Ends the error of a handoff command run outside a registered repository.
 const REMEDY: &str = "pass --project <name>";
@@ -183,7 +184,7 @@ fn checkout_defaults(project: &Project, options: &mut HandoffOptions) -> Result<
 }
 
 fn git(args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let output = process::command("git")
         .args(args)
         .stdin(Stdio::null())
         .output()

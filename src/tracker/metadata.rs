@@ -4,7 +4,7 @@
 use super::{Client, Repo, encode, equal_fold, prune};
 use crate::{
     error::{At, Error, FORBIDDEN_TYPE, GraphQlItem, NOT_FOUND_TYPE, Result},
-    github::gh,
+    github::{gh, http::parse_json},
     text::{clean, path_error, quote, read_file},
 };
 use serde::{Deserialize, Serialize, Serializer};
@@ -573,7 +573,7 @@ impl Client {
                 return Err(Error::message(reason).at("reading metadata cache"));
             }
         };
-        let value = match serde_json::from_slice::<Value>(&data).map(prune) {
+        let value = match parse_json(&data).map(prune) {
             Ok(Value::Null) => json!({}),
             Ok(value @ Value::Object(_)) => value,
             _ => return self.refresh_metadata().await,
