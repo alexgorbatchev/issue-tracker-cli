@@ -10,6 +10,7 @@ pub mod spec;
 mod table;
 
 use crate::{
+    cancel::Cancel,
     config::{self, Config},
     error::{Error, Result},
     github::{gh, http::Transport},
@@ -26,7 +27,6 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
-use tokio_util::sync::CancellationToken;
 
 /// What a run needs from its process.
 pub struct Environment<'a> {
@@ -34,7 +34,7 @@ pub struct Environment<'a> {
     pub stdin: &'a mut dyn Read,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
-    pub cancel: CancellationToken,
+    pub cancel: Cancel,
     /// Answers GitHub requests in tests.
     pub transport: Option<Arc<dyn Transport>>,
 }
@@ -79,7 +79,7 @@ fn for_agents(error: &Error) -> String {
 struct App<'a> {
     output: Output<'a>,
     stdin: &'a mut dyn Read,
-    cancel: CancellationToken,
+    cancel: Cancel,
     transport: Option<Arc<dyn Transport>>,
     now: DateTime<Local>,
 }
@@ -272,10 +272,8 @@ impl App<'_> {
             })?;
         } else {
             let path = PathBuf::from(&file);
-            bytes = std::fs::read(&path).map_err(|error| {
-                Error::message(crate::text::path_error("open", &path, &error))
-                    .at("reading body file")
-            })?;
+            bytes = crate::text::read_file(&path)
+                .map_err(|(reason, _)| Error::message(reason).at("reading body file"))?;
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -441,7 +439,7 @@ mod tests {
                     width: 0,
                 },
                 stdin: &mut std::io::empty(),
-                cancel: CancellationToken::new(),
+                cancel: Cancel::default(),
                 transport: None,
                 now: Local::now(),
             };

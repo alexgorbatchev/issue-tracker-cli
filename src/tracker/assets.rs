@@ -273,6 +273,7 @@ impl Client {
             )));
         }
         let path = dir.join(name(&response.media_type()));
+        let path = PathBuf::from(clean(&path.to_string_lossy(), MAIN_SEPARATOR));
         let mut options = std::fs::OpenOptions::new();
         options.create(true).write(true).truncate(true);
         #[cfg(unix)]

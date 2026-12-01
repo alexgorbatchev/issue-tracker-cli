@@ -38,16 +38,16 @@ A `priority:P0`, `priority:P1`, `priority:P2`, or `priority:P3` label sets a tic
 Prints one tab-separated line per ticket, oldest first: number, status, priority, project, comma-separated labels, title. With `--ready`, tickets come most urgent first; within a priority, the tickets of an epic that has a ticket in Doing come first, then the oldest. A stale ticket's status is followed by ` (stale)`. The priority column holds `P0` to `P3`, or nothing, and priority labels are left out of the labels column. See Priority.
 
 - `--project` string: limit to a project. Defaults to the current repository's project.
-- `--all-projects` bool: list every project. Required outside a registered repository unless `--project` or `--unrouted` is given.
-- `--unrouted` bool: only tickets with no project, for triage. Reads one search page per 100 tickets with no routing label, whatever the limit. Cannot be combined with `--project`, `--all-projects`, or `--ready`.
+- `--all-projects` bool, default false: list every project. Required outside a registered repository unless `--project` or `--unrouted` is given.
+- `--unrouted` bool, default false: only tickets with no project, for triage. Reads one search page per 100 tickets with no routing label, whatever the limit. Cannot be combined with `--project`, `--all-projects`, or `--ready`.
 - `--state` string: `open`, `closed`, or `all`. Default: open.
 - `--status` string: `Todo`, `Doing`, or `Done`.
 - `--label` string: only tickets with this label, ignoring case as GitHub does.
 - `--priority` string: only tickets whose priority is this: `P0`, `P1`, `P2`, or `P3`, ignoring case.
 - `--search` string: only tickets matching this GitHub search text in their title, body, or comments. GitHub serves 1,000 results per search query, so a longer result continues with another query from the last creation time, and `--limit 0` delivers every match once. The one exception is more than 1,000 matches created in the same second, which fails with the error listed under Errors and prints no tickets. Leave `sort:` out of the search text, because continuing depends on creation order.
-- `--ready` bool: only tickets that can be picked up now: with a project, open, without the `blocked` label, with no open blockers, no blocked parent or grandparent, no open sub-issues, not in Doing or Done, not a handoff, and not an epic. An epic is left out even before it has tickets, and a parent with open sub-issues so that its children get claimed instead; `issue claim <number>` can still claim a parent that is not an epic. An epic counts as active when one of its tickets among the tickets read is in Doing, so `--project` sees only that project's tickets of an epic. The `blocked` label applies only to the ticket that carries it; a parent or grandparent counts as blocked only through open blockers.
-- `--handoff` bool: only handoffs, the tickets with the `handoff` label. Cannot be combined with `--ready`.
-- `--stale` bool: only Doing tickets with no ticket or board activity within the stale window.
+- `--ready` bool, default false: only tickets that can be picked up now: with a project, open, without the `blocked` label, with no open blockers, no blocked parent or grandparent, no open sub-issues, not in Doing or Done, not a handoff, and not an epic. An epic is left out even before it has tickets, and a parent with open sub-issues so that its children get claimed instead; `issue claim <number>` can still claim a parent that is not an epic. An epic counts as active when one of its tickets among the tickets read is in Doing, so `--project` sees only that project's tickets of an epic. The `blocked` label applies only to the ticket that carries it; a parent or grandparent counts as blocked only through open blockers.
+- `--handoff` bool, default false: only handoffs, the tickets with the `handoff` label. Cannot be combined with `--ready`.
+- `--stale` bool, default false: only Doing tickets with no ticket or board activity within the stale window.
 - `--stale-days` int: stale window in days, overriding the configured value.
 - `--limit` int: maximum tickets. 0 shows all, and a negative value is an error. Default: 100. `--status`, `--label`, `--priority`, `--ready`, `--handoff`, and `--stale` read every ticket whatever the limit, at one request per 100 tickets. When more tickets match, stdout holds the first `<limit>` and stderr gets `WARN: showing the first <limit> of <total> tickets: pass --limit 0 to list them all`.
 
@@ -65,12 +65,12 @@ Creates a ticket on its project's board with status Todo. If a later step fails,
 - `--body` string: ticket text.
 - `--body-file` string: file holding the text; `-` reads standard input. Bodies hold at most 65,536 characters.
 - `--project` string: project. Defaults to the current repository's project.
-- `--attach` stringArray: file to upload. Repeatable. See [Attachments](attachments.md).
-- `--label` stringArray: label to apply. Repeatable. The `epic` and `handoff` labels are refused; see [Errors](errors.md).
+- `--attach` string: file to upload. Repeatable. See [Attachments](attachments.md).
+- `--label` string: label to apply. Repeatable. The `epic` and `handoff` labels are refused; see [Errors](errors.md).
 - `--epic` int: epic the ticket belongs to. It must be an open epic with fewer than 100 tickets.
 - `--discovered-from` int: adds a line naming the ticket that surfaced this work. It does not block anything.
-- `--blocked-by` intSlice: tickets that must close first. Repeatable.
-- `--blocking` intSlice: tickets waiting on this one. Repeatable.
+- `--blocked-by` int, or several separated by commas: tickets that must close first. Repeatable.
+- `--blocking` int, or several separated by commas: tickets waiting on this one. Repeatable.
 
 
 ## issue-tracker issue edit <number>
@@ -80,16 +80,16 @@ Changes the title or body, and attaches files to the body. Attaching without `--
 - `--title` string: new title.
 - `--body` string: new text.
 - `--body-file` string: file holding the new text; `-` reads standard input. Bodies hold at most 65,536 characters.
-- `--attach` stringArray: file to upload. Repeatable. See [Attachments](attachments.md).
+- `--attach` string: file to upload. Repeatable. See [Attachments](attachments.md).
 
 
 ## issue-tracker issue claim [number]
 
 Atomically takes a ticket and sets it to Doing. Pass a number or `--next`. Claims never expire: they end with `issue close` or `issue release`. An epic cannot be claimed; claim one of its tickets.
 
-- `--next` bool: claim the most urgent ready ticket, then within a priority one of an epic that has a ticket in Doing, then the oldest, moving past tickets other agents win. Prints `OK: no ready tickets` when none remain. Handoffs are never claimed this way; for each open handoff it read, it prints `WARN: open handoff #<number> in <project>, <age> old: review it with issue-tracker handoff show --project <project>` on stderr, and still claims.
+- `--next` bool, default false: claim the most urgent ready ticket, then within a priority one of an epic that has a ticket in Doing, then the oldest, moving past tickets other agents win. Prints `OK: no ready tickets` when none remain. Handoffs are never claimed this way; for each open handoff it read, it prints `WARN: open handoff #<number> in <project>, <age> old: review it with issue-tracker handoff show --project <project>` on stderr, and still claims.
 - `--project` string: limit `--next` to a project. Defaults to the current repository's project.
-- `--all-projects` bool: let `--next` claim from every project. Required outside a registered repository unless `--project` is given.
+- `--all-projects` bool, default false: let `--next` claim from every project. Required outside a registered repository unless `--project` is given.
 
 
 ## issue-tracker issue release <number>
@@ -101,7 +101,7 @@ Gives up a claim and returns the ticket to Todo.
 
 Closes a ticket, sets it to Done, and removes its claim. Pass one of `--pr`, `--landed-pr`, or `--reason`. An epic is refused; use `epic close`. When the ticket was the last open ticket of its epic, the epic closes too, as completed, and a second line `closed epic #<number> in <project>: <title>` follows `closed #<number>`; an epic in Doing, with open blockers, or with the `blocked` label stays open.
 
-- `--pr` stringArray: merged pull request. Repeatable. A bare number belongs to the ticket's project; `project#number` names another registered project. The command refuses to close when any pull request is unmerged. Links to the pull requests are added to the ticket.
+- `--pr` string: merged pull request. Repeatable. A bare number belongs to the ticket's project; `project#number` names another registered project. The command refuses to close when any pull request is unmerged. Links to the pull requests are added to the ticket.
 - `--landed-pr` string: closed pull request that GitHub does not report as merged, as a number or `project#number`. The command closes the ticket as completed only when the pull request's head commit is on its base branch, and records the pull request and commit on the ticket. It refuses an open pull request, a merged one, which takes `--pr`, and a head that is not on the base branch.
 - `--reason` string: close without a pull request: `completed`, `not-planned`, or `duplicate`.
 
@@ -137,7 +137,7 @@ Adds a comment. Needs text, files, or both.
 
 - `--body` string: comment text.
 - `--body-file` string: file holding the text; `-` reads standard input. Bodies hold at most 65,536 characters.
-- `--attach` stringArray: file to upload. Repeatable. See [Attachments](attachments.md).
+- `--attach` string: file to upload. Repeatable. See [Attachments](attachments.md).
 
 
 ## issue-tracker issue blocker add <number> <blocker...>

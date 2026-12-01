@@ -83,8 +83,7 @@ impl Client {
             self.release_asset_pattern()
         ))
         .expect("an escaped name keeps the pattern valid");
-        let removed =
-            |target: &str| linked_name(target).is_ok_and(|name| names.iter().any(|n| *n == name));
+        let removed = |target: &str| linked_name(target).is_ok_and(|name| names.contains(&name));
         let unlink = |text: &str| {
             let text = link.replace_all(text, |found: &Captures| {
                 if !removed(&found[2]) {

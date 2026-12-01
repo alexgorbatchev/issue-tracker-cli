@@ -71,15 +71,11 @@ impl Config {
     }
 
     fn read_file(&mut self, path: &Path) -> Result<()> {
-        let text = match std::fs::read(path) {
+        let text = match text::read_file(path) {
             Ok(bytes) => String::from_utf8(bytes)
                 .map_err(|_| Error::message("parsing config: toml: invalid UTF-8"))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(
-                    Error::message(text::path_error("open", path, &error)).at("reading config")
-                );
-            }
+            Err((_, error)) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err((reason, _)) => return Err(Error::message(reason).at("reading config")),
         };
         let table: toml::Table = text.parse().map_err(|error: toml::de::Error| {
             Error::message(format!("parsing config: toml: {}", error.message()))

@@ -16,6 +16,9 @@ mod pull;
 mod source;
 mod ticket;
 
+#[cfg(test)]
+mod tests;
+
 pub use epic::{EpicDetail, EpicOptions};
 pub use handoff::{Handoff, HandoffOptions, TakenHandoff};
 pub use listing::{ListOptions, Tally};
@@ -29,6 +32,7 @@ pub use ticket::{
 };
 
 use crate::{
+    cancel::Cancel,
     error::{Error, GraphQlError, GraphQlItem, Result},
     github::{
         gh,
@@ -40,7 +44,6 @@ use metadata::Metadata;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::{cell::RefCell, fmt, path::PathBuf, rc::Rc, sync::Arc};
-use tokio_util::sync::CancellationToken;
 
 const STATE_OPEN: &str = "OPEN";
 /// GitHub's state of a closed ticket.
@@ -102,7 +105,7 @@ pub struct Options {
     pub account: Option<String>,
     pub transport: Option<Arc<dyn Transport>>,
     pub token: Option<String>,
-    pub cancel: CancellationToken,
+    pub cancel: Cancel,
 }
 
 #[derive(Default)]

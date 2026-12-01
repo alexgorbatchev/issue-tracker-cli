@@ -378,18 +378,18 @@ impl Client {
                 .transfer(&meta.repository_id, &issue.id)
                 .await
                 .at(place())?;
-            if moved.number != 0 {
-                result.moved += 1;
-                result.remaining -= 1;
-                on_move(issue.number, moved.number)?;
-            }
-            self.file_ticket(&project, &moved.id)
+            let filed = self
+                .file_ticket(&project, &moved.id)
                 .await
                 .at(format!(
                     "moved to ticket #{}, finish it with issue move",
                     moved.number
                 ))
-                .at(place())?;
+                .at(place());
+            result.moved += 1;
+            result.remaining -= 1;
+            on_move(issue.number, moved.number)?;
+            filed?;
         }
         Ok(result)
     }

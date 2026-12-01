@@ -133,6 +133,16 @@ pub fn path_error(operation: &str, path: &Path, error: &io::Error) -> String {
     format!("{operation} {}: {}", path.display(), os_reason(error))
 }
 
+/// Read a file, or say which step failed.
+pub fn read_file(path: &Path) -> Result<Vec<u8>, (String, io::Error)> {
+    let mut bytes = Vec::new();
+    let mut file =
+        std::fs::File::open(path).map_err(|error| (path_error("open", path, &error), error))?;
+    io::Read::read_to_end(&mut file, &mut bytes)
+        .map_err(|error| (path_error("read", path, &error), error))?;
+    Ok(bytes)
+}
+
 /// How a child process ended, as "exit status 1" or "signal: killed".
 pub fn exit_reason(status: std::process::ExitStatus) -> String {
     #[cfg(unix)]

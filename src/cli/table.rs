@@ -48,10 +48,17 @@ pub fn render(header: &[&str], rows: &[Vec<String>], limit: usize) -> String {
         })
         .collect();
     let mut widths: Vec<_> = columns.iter().map(|column| column.max + PADDING).collect();
-    if limit > 0 && total(&widths) > limit {
+    let lines = if limit > 0 && total(&widths) > limit {
         shrink(&columns, &mut widths, limit);
-    }
-    draw(header, rows, &widths, limit)
+        let mut lines = draw(header, rows, &widths);
+        for line in &mut lines {
+            *line = cut(line, limit, "");
+        }
+        lines
+    } else {
+        draw(header, rows, &widths)
+    };
+    lines.join("\n")
 }
 
 fn total(widths: &[usize]) -> usize {
@@ -118,7 +125,7 @@ fn shrink_to_median(columns: &[Column], widths: &mut [usize], limit: usize, floo
     }
 }
 
-fn draw(header: &[&str], rows: &[Vec<String>], widths: &[usize], limit: usize) -> String {
+fn draw(header: &[&str], rows: &[Vec<String>], widths: &[usize]) -> Vec<String> {
     let rule = |left: &str, middle: &str, right: &str| {
         let parts: Vec<_> = widths.iter().map(|width| "─".repeat(*width)).collect();
         format!("{left}{}{right}", parts.join(middle))
@@ -129,7 +136,7 @@ fn draw(header: &[&str], rows: &[Vec<String>], widths: &[usize], limit: usize) -
         .zip(widths)
         .map(|(title, width)| vec![cut(title, width.saturating_sub(PADDING), "…")])
         .collect();
-    lines.extend(join_cells(&titles, widths, 1));
+    lines.extend(join_cells(&titles, widths, 1, false));
     lines.push(rule("├", "┼", "┤"));
     for row in rows {
         let wrapped: Vec<_> = row
@@ -138,26 +145,30 @@ fn draw(header: &[&str], rows: &[Vec<String>], widths: &[usize], limit: usize) -
             .map(|(cell, width)| wrap(cell, width.saturating_sub(PADDING)))
             .collect();
         let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
-        lines.extend(join_cells(&wrapped, widths, height));
+        lines.extend(join_cells(&wrapped, widths, height, true));
     }
     lines.push(rule("└", "┴", "┘"));
-    if limit > 0 && total(widths) > limit {
-        for line in &mut lines {
-            *line = cut(line, limit, "");
-        }
-    }
-    lines.join("\n")
+    lines
 }
 
-fn join_cells(columns: &[Vec<String>], widths: &[usize], height: usize) -> Vec<String> {
+/// Lay cells beside each other. A column with no room left keeps its text, which the
+/// end of the line then cuts.
+fn join_cells(
+    columns: &[Vec<String>],
+    widths: &[usize],
+    height: usize,
+    cut_cells: bool,
+) -> Vec<String> {
     (0..height)
         .map(|line| {
             let mut text = String::from("│");
             for (column, width) in columns.iter().zip(widths) {
                 let cell = column.get(line).map_or("", String::as_str);
-                let padded = format!(" {cell} ");
+                let mut padded = format!(" {cell} ");
                 let gap = width.saturating_sub(cells(&padded));
-                let padded = cut(&padded, *width, "");
+                if cut_cells && *width > 0 {
+                    padded = cut(&padded, *width, "");
+                }
                 // Writing to a string cannot fail.
                 let _ = write!(text, "{padded}{}│", " ".repeat(gap));
             }

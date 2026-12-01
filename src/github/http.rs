@@ -2,6 +2,7 @@
 //! and redirects that never carry the token to another site.
 
 use crate::{
+    cancel::Cancel,
     error::{Error, HttpError, Result, SECONDARY_LIMIT_TEXT, reset_time},
     github::sanitize,
     text,
@@ -20,7 +21,6 @@ use std::{
     sync::{Arc, LazyLock},
     time::Duration,
 };
-use tokio_util::sync::CancellationToken;
 use url::Url;
 
 pub use reqwest::Method;
@@ -196,11 +196,11 @@ pub struct Limited {
     pub next: Arc<dyn Transport>,
     pub pause: Pause,
     pub now: Clock,
-    pub cancel: CancellationToken,
+    pub cancel: Cancel,
 }
 
 impl Limited {
-    pub fn new(next: Arc<dyn Transport>, cancel: CancellationToken) -> Self {
+    pub fn new(next: Arc<dyn Transport>, cancel: Cancel) -> Self {
         Self {
             next,
             pause: sleep(),
@@ -221,7 +221,7 @@ impl Limited {
     pub async fn until_cancelled<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         tokio::select! {
             biased;
-            () = self.cancel.cancelled() => Err(Error::Canceled),
+            () = self.cancel.cancelled() => Err(Error::Interrupted(self.cancel.reason())),
             result = work => result,
         }
     }
@@ -609,5 +609,135 @@ fn explain(code: &str) -> &str {
         "invalid" | "unprocessable" => "is invalid",
         "already_exists" => "already exists",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::fake::{GitHub, Route, Waits, limited, route};
+
+    const NOW: i64 = 1_000_000;
+
+    fn post(body: Body) -> Request {
+        Request::new(
+            Method::POST,
+            "https://api.github.com/repos/o/r/git/refs",
+            body,
+        )
+        .unwrap()
+    }
+
+    async fn send(routes: Vec<Route>, body: Body) -> (u16, Vec<u64>, usize) {
+        let (github, waits) = (GitHub::new(routes), Waits::default());
+        let response = limited(&github, &waits, NOW)
+            .send(&post(body))
+            .await
+            .unwrap();
+        let waits = waits
+            .lock()
+            .unwrap()
+            .iter()
+            .map(Duration::as_secs)
+            .collect();
+        (response.status, waits, github.count())
+    }
+
+    #[tokio::test]
+    async fn limits_are_waited_out_as_github_asks() {
+        let text = || Body::Text("{}".into());
+        let refused = |status| route("refs", "{}").status(status);
+        let done = || route("refs", "{}");
+        let reset = |seconds: i64| {
+            refused(403)
+                .header("x-ratelimit-remaining", "0")
+                .header("x-ratelimit-reset", (NOW + seconds).to_string())
+        };
+        let secondary = || {
+            route(
+                "refs",
+                r#"{"message":"You have exceeded a Secondary Rate Limit"}"#,
+            )
+            .status(403)
+        };
+        let cases = [
+            (
+                vec![refused(429).header("retry-after", "7").once(), done()],
+                (200, vec![7], 2),
+            ),
+            (vec![reset(30).once(), done()], (200, vec![30], 2)),
+            (vec![reset(-30).once(), done()], (200, vec![0], 2)),
+            (vec![reset(3600)], (403, vec![], 1)),
+            (
+                vec![refused(429).header("retry-after", "121")],
+                (429, vec![], 1),
+            ),
+            (vec![secondary()], (403, vec![60, 120], 3)),
+            (vec![refused(403)], (403, vec![], 1)),
+            (vec![done()], (200, vec![], 1)),
+        ];
+        for (routes, want) in cases {
+            assert_eq!(send(routes, text()).await, want);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_is_sent_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x");
+        std::fs::write(&path, "x").unwrap();
+        let refused = route("refs", "{}").status(429).header("retry-after", "1");
+        let sent = send(vec![refused], Body::File(path, 1)).await;
+        assert_eq!(sent, (429, vec![], 1));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_is_no_limit_keeps_its_body() {
+        let github = GitHub::new([route("refs", "denied").status(403)]);
+        let limited = limited(&github, &Waits::default(), NOW);
+        let response = limited.send(&post(Body::Empty)).await.unwrap();
+        assert_eq!(response.bytes().await.unwrap(), b"denied");
+    }
+
+    #[tokio::test]
+    async fn cancelling_stops_waits_and_requests() {
+        let github = GitHub::new([route("refs", "{}")]);
+        let limited = limited(&github, &Waits::default(), NOW);
+        limited.wait(Duration::from_nanos(1)).await.unwrap();
+        limited.cancel.cancel("stop asked for");
+        let waited = limited.wait(Duration::from_secs(3600)).await;
+        assert!(matches!(waited, Err(Error::Canceled)));
+        let client = Client::plain(limited);
+        let error = client.send(post(Body::Empty)).await.err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Post \"https://api.github.com/repos/o/r/git/refs\": stop asked for"
+        );
+        assert_eq!(github.count(), 0);
+    }
+
+    #[test]
+    fn sites_hold_their_subdomains() {
+        for (host, domain, same) in [
+            ("github.com", "github.com", true),
+            ("API.github.com", "github.com", true),
+            ("notgithub.com", "github.com", false),
+            ("github.com.example.com", "github.com", false),
+        ] {
+            assert_eq!(same_site(host, domain), same, "{host}");
+        }
+    }
+
+    #[test]
+    fn unreadable_json_is_named() {
+        let error = |body: &str| parse_json(body.as_bytes()).unwrap_err().to_string();
+        assert_eq!(error(""), "unexpected end of JSON input");
+        assert_eq!(error("{\"a\":"), "unexpected end of JSON input");
+        assert_eq!(
+            error("<html>"),
+            "invalid character \x27<\x27 looking for beginning of value"
+        );
+        assert!(error("{]").contains("line 1"));
+        assert_eq!(status_line(502), "502 Bad Gateway");
     }
 }

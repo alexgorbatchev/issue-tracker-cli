@@ -1,13 +1,15 @@
 use cli_command_kit::Mode;
-use issue_tracker_cli::cli::{Environment, run};
+use issue_tracker_cli::{
+    cancel::Cancel,
+    cli::{Environment, run},
+};
 use std::{
     io::{stderr, stdin, stdout},
     process::ExitCode,
 };
-use tokio_util::sync::CancellationToken;
 
 /// Cancel the run on an interrupt or a request to terminate.
-fn cancel_on_signals(cancel: &CancellationToken) {
+fn cancel_on_signals(cancel: &Cancel) {
     let cancel = cancel.clone();
     tokio::spawn(async move {
         #[cfg(unix)]
@@ -20,21 +22,20 @@ fn cancel_on_signals(cancel: &CancellationToken) {
                 return;
             };
             tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
+                _ = interrupt.recv() => cancel.cancel("interrupt signal received"),
+                _ = terminate.recv() => cancel.cancel("terminated signal received"),
             }
         }
         #[cfg(not(unix))]
-        if tokio::signal::ctrl_c().await.is_err() {
-            return;
+        if tokio::signal::ctrl_c().await.is_ok() {
+            cancel.cancel("interrupt signal received");
         }
-        cancel.cancel();
     });
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let cancel = CancellationToken::new();
+    let cancel = Cancel::default();
     cancel_on_signals(&cancel);
     let args: Vec<_> = std::env::args_os()
         .skip(1)

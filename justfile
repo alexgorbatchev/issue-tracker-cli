@@ -4,59 +4,45 @@ set dotenv-load := false
 default:
     @just --list
 
-# Download project dependencies for local development
+# Prepare development dependencies
 setup:
-    go mod download
+    rustup component add clippy rustfmt llvm-tools-preview
+    command -v cargo-llvm-cov >/dev/null || cargo install --locked cargo-llvm-cov
+    cargo fetch --locked
 
 # Run CLI in human mode (default)
 run *args:
-    go run ./cmd/issue-tracker {{args}}
+    cargo run --locked -- {{ args }}
 
 # Run CLI in agent-facing mode
 run-ai *args:
-    AGENT=1 go run ./cmd/issue-tracker {{args}}
+    AGENT=1 cargo run --locked -- {{ args }}
 
 # Run test suite
 test:
-    go test -race -cover ./...
+    cargo test --locked
 
-# Check per-package coverage the way CI does, in a scratch directory of its own
+# Fail under 90% line or function coverage
 coverage:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    mkdir -p .tmp
-    scratch="$(mktemp -d .tmp/coverage.XXXXXX)"
-    trap 'rm -rf "$scratch"' EXIT
-    go test -race -coverprofile="$scratch/coverage.out" ./...
-    scripts/check-coverage.sh "$scratch/coverage.out"
+    cargo llvm-cov --locked --fail-under-lines 90 --fail-under-functions 90
 
-# Build binary into bin/
+# Build the optimized binary into bin/
 build:
+    cargo build --release --locked
     mkdir -p bin
-    go build -o bin/issue-tracker ./cmd/issue-tracker
+    cp target/release/issue-tracker bin/
 
-# Install binary to GOPATH bin directory
-install:
-    go install ./cmd/issue-tracker
-
-# Check module hygiene and formatting, then vet
+# Run Clippy with warnings as errors
 lint:
-    go mod tidy -diff
-    scripts/check-format.sh
-    go vet ./...
+    cargo clippy --all-targets --locked -- -D warnings
 
-# Alias for lint
-vet: lint
-
-# Format Go code
+# Format source code
 fmt:
-    go fmt ./...
+    cargo fmt
 
-# Run every check CI and the release workflow run: module hygiene, formatting,
-# build, vet, race tests, and per-package coverage
-check:
-    scripts/verify.sh
+# Fail on unformatted files without rewriting them
+fmt-check:
+    cargo fmt -- --check
 
-# Remove build outputs; .tmp/ holds other sessions' scratch and stays
-clean:
-    rm -rf bin coverage.out dist
+# Run every check CI and the release workflow run
+check: fmt-check lint coverage

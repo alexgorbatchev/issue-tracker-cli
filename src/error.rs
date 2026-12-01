@@ -56,6 +56,9 @@ pub enum Error {
     NotOnRemote(String),
     #[error("context canceled")]
     Canceled,
+    /// Why a request in flight was cancelled.
+    #[error("{0}")]
+    Interrupted(&'static str),
     /// Output could not be written.
     #[error("{}", crate::text::os_reason(.0))]
     Output(std::io::Error),

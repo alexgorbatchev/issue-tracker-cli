@@ -5,7 +5,7 @@ use super::{Client, Repo, encode, equal_fold, prune};
 use crate::{
     error::{At, Error, FORBIDDEN_TYPE, GraphQlItem, NOT_FOUND_TYPE, Result},
     github::gh,
-    text::{clean, path_error, quote},
+    text::{clean, path_error, quote, read_file},
 };
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
@@ -564,25 +564,23 @@ impl Client {
             return Ok(meta);
         }
         let path = self.cache_path();
-        let data = match std::fs::read(&path) {
+        let data = match read_file(&path) {
             Ok(data) => data,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err((_, error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 return self.refresh_metadata().await;
             }
-            Err(error) => {
-                return Err(
-                    Error::message(path_error("open", &path, &error)).at("reading metadata cache")
-                );
+            Err((reason, _)) => {
+                return Err(Error::message(reason).at("reading metadata cache"));
             }
         };
-        let Ok(value) = serde_json::from_slice::<Value>(&data).map(prune) else {
-            return self.refresh_metadata().await;
+        let value = match serde_json::from_slice::<Value>(&data).map(prune) {
+            Ok(Value::Null) => json!({}),
+            Ok(value @ Value::Object(_)) => value,
+            _ => return self.refresh_metadata().await,
         };
-        // The privacy check comes first: a cache that cannot be used for anything
-        // else still says that the tracker is not private.
-        if value.is_object() {
-            self.check_private(value["is_private"].as_bool().unwrap_or(false))?;
-        }
+        // The privacy check comes first: a cache that cannot be used for anything else
+        // still says that the tracker is not private.
+        self.check_private(value["is_private"].as_bool().unwrap_or(false))?;
         let Ok(cached) = serde_json::from_value::<Metadata>(value) else {
             return self.refresh_metadata().await;
         };

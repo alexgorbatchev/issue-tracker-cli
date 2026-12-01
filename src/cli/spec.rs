@@ -296,6 +296,9 @@ impl Spec {
             .disable_help_subcommand(true)
             .disable_version_flag(true)
             .hide(hide);
+        if self.name == ROOT {
+            command = command.version(env!("CARGO_PKG_VERSION"));
+        }
         if !self.long.is_empty() {
             command = command.long_about(self.long.clone());
         }

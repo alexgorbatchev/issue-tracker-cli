@@ -41,21 +41,21 @@ Prints one tab-separated line per project: name, repository, visibility, board U
 
 Unregisters a project with no open tickets and keeps the label on closed tickets, with the description `removed: <owner/repo>`, or `removed: <owner/repo>:<path>` for a component, so that only that registration can take the label back. A component registered before removals were recorded whose `removed: <owner/repo>:<path>` would exceed GitHub's 100 characters keeps `removed: <owner/repo>` instead, and any component of that repository under the same name can take it back. For a repository, labels closed tickets that were only on the board, then deletes the board. A component's board belongs to its repository and stays; its `Component` option is deleted, and the field with the last option, so tickets that named it belong to the repository. Fails for a repository with registered components until they are removed.
 
-- `--yes` bool: confirm the removal. Required.
+- `--yes` bool, default false: confirm the removal. Required.
 
 
 ## issue-tracker project sync [project]
 
 Sets a project board's description to its repository's description, followed by a blank line and the repository's URL. A description too long for GitHub's 300-character limit is cut and ends with `…`, keeping the URL; a repository without a description gives just the URL. Boards that already match are left unchanged. A component shares its repository's board, so naming one syncs that board. Defaults to the current repository's project. Prints `updated <n> of <total> board descriptions`. When a project has no board or its repository is not found, the other boards are still synced, and the command then fails with `could not sync <n> projects: ` followed by each reason.
 
-- `--all-projects` bool: sync the board of every project. Cannot be combined with a project name.
+- `--all-projects` bool, default false: sync the board of every project. Cannot be combined with a project name.
 
 
 ## issue-tracker project scan
 
 Prints one tab-separated line for each of the tracker owner's unarchived, non-fork repositories with open issues: repository, visibility, open, can move, from others. Reads logins and counts only, never issue text, and leaves out the tracker repository.
 
-- `--author` stringArray: also trust text from this login. Repeatable. The tracker's owner is always trusted.
+- `--author` string: also trust text from this login. Repeatable. The tracker's owner is always trusted.
 
 An issue can move when its repository is private, or when the issue and all its comments come from trusted authors. A deleted author, or more than 100 comments, counts as text from other people. In a private repository, such an issue counts in both `can move` and `from others`.
 
@@ -66,6 +66,6 @@ Moves a repository's open issues into the tracker, oldest first, registering the
 
 GitHub rewrites `#N` references in a moved issue's body and comments to `owner/repo#N`, so they keep pointing at the source repository. A public issue cannot be moved back.
 
-- `--author` stringArray: also trust text from this login. Repeatable. The tracker's owner is always trusted.
-- `--dry-run` bool: report the counts without changing anything.
+- `--author` string: also trust text from this login. Repeatable. The tracker's owner is always trusted.
+- `--dry-run` bool, default false: report the counts without changing anything.
 - `--limit` int: maximum issues to move in this run. 0 moves all. Default: 0.

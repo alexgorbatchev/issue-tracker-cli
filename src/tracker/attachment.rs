@@ -129,7 +129,7 @@ impl Client {
         };
         let output = self.plain.limited.until_cancelled(run).await;
         let output = match output {
-            Err(Error::Canceled) => return Err(failed("signal: killed: ".into())),
+            Err(Error::Interrupted(_)) => return Err(failed("signal: killed: ".into())),
             output => output?,
         };
         if output.status.success() {

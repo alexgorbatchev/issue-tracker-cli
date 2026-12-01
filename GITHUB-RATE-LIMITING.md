@@ -1,6 +1,6 @@
 ---
 created_on: 2026-11-01 10:46
-last_modified: 2026-11-05 05:31
+last_modified: 2026-11-30 17:55
 status: current
 ---
 
@@ -134,12 +134,9 @@ Never cache:
 - Pull request merge state, which `issue close` must confirm live
 - Signed attachment URLs, which are short-lived credentials
 
-### Do not use the `go-gh` cache
+### Do not cache responses
 
-Keep `EnableCache` off in `go-gh` `ClientOptions`. Its [cache rules](https://github.com/cli/go-gh/blob/trunk/pkg/api/cache.go) are unsafe here:
-
-- `isCacheableRequest` accepts every `POST` to `/graphql`, and mutations use the same request. An identical repeated write can return a stored response without reaching GitHub.
-- `isCacheableResponse` rejects only 403 and 5xx responses, so a 429 can be stored. `CacheTTL` defaults to 24 hours, which can replay a rate-limit error long after the limit resets.
+Every GraphQL request is a `POST` to one URL, and mutations use the same request as queries. A response cache can answer an identical repeated write without reaching GitHub, and can replay a stored 429 long after the limit resets.
 
 ## Handling limit responses
 

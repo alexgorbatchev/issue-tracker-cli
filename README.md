@@ -38,6 +38,7 @@
 - Files in the `attachments` prerelease stay until removed: `issue attachment rm` deletes a ticket's files, for example a log that leaked a secret, and marks their links removed; `issue attachment prune` finds files no ticket links to anymore and deletes them with `--yes`.
 - Attachments download to `~/.cache/issue-tracker/attachments/<number>/`. A `--dir` inside a Git worktree must be ignored by it, so a pulled screenshot cannot reach a commit by accident.
 - Lists print a table for people, with board statuses in upper case and no Project column when every ticket belongs to the project the list is scoped to, and tab-separated rows with the board's status names when `AGENT=1` is set. A table wider than the terminal shrinks its columns and wraps their text, so every line fits; `COLUMNS` overrides the detected width. An empty list, or a `claim --next` or `epic close-eligible` with nothing to do, shows people the scope's open tickets by status and its closed count instead, such as `issue-tracker-cli: 0 TODO, 1 DOING, 0 DONE; 37 closed`. Results go to stdout, errors go to stderr, and failures exit with status 1.
+- Versions up to 2.0.1 were written in Go. The last Go revision is on the `go-legacy` branch. Existing configuration and caches keep working.
 
 # Installation
 

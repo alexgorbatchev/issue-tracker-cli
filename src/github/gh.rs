@@ -7,7 +7,6 @@ use crate::{
 use std::{
     collections::BTreeSet,
     env,
-    ffi::OsString,
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -188,7 +187,7 @@ pub fn path() -> Result<PathBuf> {
 
 /// Find a program on PATH.
 pub fn look_up(name: &str) -> Result<PathBuf> {
-    let paths = env::var_os("PATH").unwrap_or_else(OsString::new);
+    let paths = env::var_os("PATH").unwrap_or_default();
     which::which_in_global(name, Some(paths))
         .ok()
         .and_then(|mut found| found.find(|path| path.is_absolute()))

@@ -533,7 +533,7 @@ struct CreatedTicket {
 /// A ticket that could not be finished. The ticket is set once it exists, so the
 /// caller can name it instead of creating it again.
 pub(super) struct Unfinished {
-    pub ticket: Option<Ticket>,
+    pub ticket: Option<Box<Ticket>>,
     pub error: Error,
 }
 
@@ -1125,7 +1125,7 @@ impl Client {
             ..Ticket::default()
         };
         let unfinished = |step: &str, error: Error| Unfinished {
-            ticket: Some(ticket.clone()),
+            ticket: Some(Box::new(ticket.clone())),
             error: error.at(format!(
                 "ticket #{} was created but {step} failed",
                 ticket.number
