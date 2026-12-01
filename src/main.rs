@@ -9,29 +9,34 @@ use std::{
     process::ExitCode,
 };
 
-/// Cancel the run on an interrupt or a request to terminate.
+/// Cancel the run on an interrupt or a request to terminate. The handlers are in place on
+/// return, before any work a signal could cut short.
 fn cancel_on_signals(cancel: &Cancel) {
     let cancel = cancel.clone();
-    tokio::spawn(async move {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            let (Ok(mut interrupt), Ok(mut terminate)) = (
-                signal(SignalKind::interrupt()),
-                signal(SignalKind::terminate()),
-            ) else {
-                return;
-            };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut interrupt), Ok(mut terminate)) = (
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+        ) else {
+            return;
+        };
+        tokio::spawn(async move {
             tokio::select! {
                 _ = interrupt.recv() => cancel.cancel("interrupt signal received"),
                 _ = terminate.recv() => cancel.cancel("terminated signal received"),
             }
-        }
-        #[cfg(not(unix))]
-        if tokio::signal::ctrl_c().await.is_ok() {
-            cancel.cancel("interrupt signal received");
-        }
-    });
+        });
+    }
+    #[cfg(windows)]
+    if let Ok(mut interrupt) = tokio::signal::windows::ctrl_c() {
+        tokio::spawn(async move {
+            if interrupt.recv().await.is_some() {
+                cancel.cancel("interrupt signal received");
+            }
+        });
+    }
 }
 
 fn main() -> ExitCode {
