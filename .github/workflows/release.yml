@@ -86,6 +86,10 @@ jobs:
             printf 'Tag %s does not match binary version %s\n' "$GITHUB_REF_NAME" "$version" >&2
             exit 1
           fi
+          if [[ "$ASSET_OS" == windows ]] && grep -aqi vcruntime140 "./target/$TARGET/release/$executable"; then
+            printf '%s needs the Visual C++ runtime\n' "$executable" >&2
+            exit 1
+          fi
           mkdir -p package dist
           cp "target/$TARGET/release/$executable" package/
           cp LICENSE README.md package/
@@ -111,6 +115,7 @@ jobs:
           name: release-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
+          overwrite: true
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -134,11 +139,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          shopt -s nullglob
-          archives=(*.tar.gz *.zip)
-          test "${#archives[@]}" -eq 12
-          sha256sum "${archives[@]}" > checksums.txt
           git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
-          test -s "$RUNNER_TEMP/release-notes.md"
-          gh release create "$GITHUB_REF_NAME" "${archives[@]}" checksums.txt \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          ../scripts/publish-release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-notes.md"

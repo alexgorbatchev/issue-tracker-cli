@@ -1,0 +1,3 @@
+# Windows builds carry the C runtime, so they run without VCRUNTIME140.dll installed.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
