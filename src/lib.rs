@@ -1,0 +1,8 @@
+//! Manage projects and tickets in one private GitHub repository.
+
+pub mod cli;
+pub mod config;
+pub mod error;
+pub mod github;
+pub mod text;
+pub mod tracker;
