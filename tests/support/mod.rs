@@ -344,6 +344,8 @@ pub struct Setup {
     pub hosts: Option<String>,
     /// The checkout the working directory is: its remote, and the directory inside it.
     pub git: Option<(Option<String>, String)>,
+    /// More Git settings of that checkout, as "key value".
+    pub git_config: Vec<String>,
     /// The body of the gh on PATH, which first logs its arguments, input, and token.
     pub gh: Option<String>,
 }
@@ -425,6 +427,10 @@ impl Machine {
             git(&work, &["init", "-q", "-b", "main"]);
             if let Some(origin) = origin {
                 git(&work, &["remote", "add", "origin", origin]);
+            }
+            for setting in &setup.git_config {
+                let (key, value) = setting.split_once(' ').unwrap();
+                git(&work, &["config", "--add", key, value]);
             }
             write(&work.join(".gitignore"), ".tmp/\n");
             work = work.join(prefix);

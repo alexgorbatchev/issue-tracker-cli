@@ -142,6 +142,7 @@ fn setup(input: &Value) -> (Setup, Vec<Route>) {
             let part = |name: &str| git.get(name).and_then(text);
             (part("origin"), part("prefix").unwrap_or_default())
         }),
+        git_config: list(&input["git"]["config"]),
         gh: text(&input["gh"]),
     };
     (setup, routes)
