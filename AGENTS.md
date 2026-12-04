@@ -57,7 +57,7 @@ CLI that manages projects and tickets held in one private GitHub repository, wit
 
 ## Boundaries
 - **Always:** For code changes that alter executable behavior, add or update meaningful behavioral tests. Require at least 90% line coverage and 90% function coverage, measured with `cargo llvm-cov` by `just coverage`. Do not weaken coverage gates or make token test edits.
-- **Always:** Run `just check` before committing changes.
+- Select checks by affected inputs under the `programming` skill. Run the aggregate `just check` when its full scope applies or an existing protected gate requires it.
 - **Always:** Persist standing project instructions in this file and update the relevant rule in place.
 - **Never:** Record task history, progress, handoffs, or dated user amendments in `AGENTS.md`.
 - **Never:** Name a private tracker repository, or include ticket content, in this public repository.
