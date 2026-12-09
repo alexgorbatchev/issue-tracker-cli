@@ -15,7 +15,7 @@
 
 # How It Works
 
-- Register a repository with `issue-tracker project add`, which creates its board and label, and describes the board with the repository's description and a link to it. A repository of the tracker's owner becomes the project `<name>`, and any other owner's becomes `<owner>/<name>`, so repositories from other organizations can be tracked beside your own.
+- Register a repository with `issue-tracker project add`, which creates its board and label, describes the board with the repository's description and a link to it, and gives the configured `agent_account` Write access to the board. A repository of the tracker's owner becomes the project `<name>`, and any other owner's becomes `<owner>/<name>`, so repositories from other organizations can be tracked beside your own.
 - Create tickets with `issue-tracker issue create`, from that repository or anywhere else with `--project`.
 - An agent runs `issue-tracker issue claim --next` to take the most urgent ready ticket, by its `priority:P0` to `priority:P3` label, then the oldest.
 - The agent reads the ticket and its attachments, then does the work in the ticket's repository.
@@ -108,7 +108,7 @@ require_private = true
 | `account` | `ISSUE_TRACKER_ACCOUNT` | None | GitHub CLI login to act as, instead of the active account or `GH_TOKEN` |
 | `agent_account` | `ISSUE_TRACKER_AGENT_ACCOUNT` | None | Login to act as when `AGENT=1`, instead of `account`; `project add`, `rm`, `sync`, `scan`, and `import` still act as `account`, or else the default login |
 
-Set `agent_account` to have agents write as a separate GitHub account while you keep writing as yourself. Both logins must be in the GitHub CLI's keyring (`gh auth login`). The second account needs write access to the tracker repository and Write access to each board, which each board grants under Settings, Manage access; repository access does not include it. `issue-tracker auth refresh` grants board access to the CLI's active account, so run `gh auth switch --user <login>` first to grant it to another one, and switch back afterwards.
+Set `agent_account` to have agents write as a separate GitHub account while you keep writing as yourself. Both logins must be in the GitHub CLI's keyring (`gh auth login`). The second account needs write access to the tracker repository and Write access to each board; repository access does not include it. `project add` gives `agent_account` Write access to the board it creates or reuses, and running `project add` again for a registered project restores access the agent account lacks, so boards need no manual sharing. `issue-tracker auth refresh` grants board access to the CLI's active account, so run `gh auth switch --user <login>` first to grant it to another one, and switch back afterwards.
 
 # Options & Flags
 

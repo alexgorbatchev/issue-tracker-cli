@@ -103,6 +103,9 @@ pub struct Options {
     pub require_private: bool,
     /// A login in gh's keyring to use instead of the active one, or `GH_TOKEN`.
     pub account: Option<String>,
+    /// The account agents use, which registering a project gives Write access to its
+    /// board.
+    pub agent_account: Option<String>,
     pub transport: Option<Arc<dyn Transport>>,
     pub token: Option<String>,
     pub cancel: Cancel,
@@ -126,6 +129,7 @@ pub struct Client {
     api_base: String,
     token: String,
     account: Option<String>,
+    agent_account: Option<String>,
     cache_dir: PathBuf,
     require_private: bool,
     state: RefCell<State>,
@@ -168,6 +172,7 @@ impl Client {
             api_base: format!("https://{host}/"),
             token,
             account: options.account,
+            agent_account: options.agent_account,
             cache_dir: options.cache_dir,
             require_private: options.require_private,
             state: RefCell::default(),

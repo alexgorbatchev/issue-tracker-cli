@@ -20,6 +20,9 @@ use std::{
     path::PathBuf,
 };
 
+/// The board a project summary shows when the account cannot read its board.
+const NO_BOARD: &str = "missing or inaccessible";
+
 /// Where output goes, and who reads it.
 pub struct Output<'a> {
     pub mode: Mode,
@@ -209,13 +212,18 @@ impl Output<'_> {
 
     pub fn summary(&mut self, summary: &ProjectSummary) -> Result<()> {
         let project = &summary.project;
+        let board = if project.board_url.is_empty() {
+            NO_BOARD
+        } else {
+            &project.board_url
+        };
         self.write(&format!(
             "project: {}\nrepository: {}\npath: {}\nvisibility: {}\nboard: {}\nopen: {}\nclosed: {}\n",
             project.name,
             project.repo,
             project_path(project),
             project.visibility,
-            project.board_url,
+            board,
             summary.open,
             summary.closed
         ))

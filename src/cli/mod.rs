@@ -231,6 +231,7 @@ impl App<'_> {
             cache_dir: cache_root.clone(),
             require_private: config.require_private,
             account,
+            agent_account: (!config.agent_account.is_empty()).then(|| config.agent_account.clone()),
             transport: self.transport.clone(),
             token: None,
             cancel: self.cancel.clone(),

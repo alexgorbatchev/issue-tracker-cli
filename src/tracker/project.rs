@@ -12,7 +12,8 @@ use super::{
     ticket::label_mutation,
 };
 use crate::{
-    error::{At, Error, Result},
+    config::AGENT_ACCOUNT_ENV,
+    error::{At, Error, NOT_FOUND_TYPE, Result},
     github::{gh, repository},
     text::{quote, slash_base},
 };
@@ -102,6 +103,60 @@ struct FieldNode {
 struct FieldResult {
     #[serde(rename = "projectV2Field")]
     field: FieldNode,
+}
+
+/// Read beside a registration's other reads to name the account the registration runs
+/// as and the agent account's user ID.
+const AGENT_FIELDS: &str = "viewer { login } agent: user(login: $agent) { id }";
+
+/// Gives the agent account Write access to a board. `$board` and `$agent` are IDs.
+const GRANT: &str = "grant: updateProjectV2Collaborators(input: {projectId: $board, collaborators: [{userId: $agent, role: WRITER}]}) { clientMutationId }";
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Login {
+    login: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UserNode {
+    id: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgentFields {
+    viewer: Login,
+    agent: Option<UserNode>,
+}
+
+fn no_agent(agent: &str) -> Error {
+    Error::message(format!(
+        "agent_account {agent} is not a GitHub user: correct agent_account in config.toml or {AGENT_ACCOUNT_ENV}"
+    ))
+}
+
+/// Whether GitHub reported the query field named `field` not found.
+fn missing(error: &Error, field: &str) -> bool {
+    error.graph_ql().is_some_and(|errors| {
+        errors.0.iter().any(|item| {
+            item.error_type == NOT_FOUND_TYPE
+                && item.path.first().and_then(Value::as_str) == Some(field)
+        })
+    })
+}
+
+/// The agent account's user ID to give Write access, or `None` when the registration
+/// already runs as that account.
+fn grantee(agent: &str, fields: AgentFields) -> Result<Option<String>> {
+    if equal_fold(&fields.viewer.login, agent) {
+        return Ok(None);
+    }
+    match fields.agent {
+        Some(user) if !user.id.is_empty() => Ok(Some(user.id)),
+        _ => Err(no_agent(agent)),
+    }
 }
 
 fn registered(project: &Project, as_what: &str) -> Error {
@@ -207,9 +262,11 @@ impl Client {
         }
     }
 
-    /// Register a code repository. Writing the label comes last, so a failed run leaves
-    /// nothing registered and can simply be repeated. A repository already registered
-    /// under another name, as other owners' repositories once were, keeps that name.
+    /// Register a code repository and give the agent account Write access to its board.
+    /// Writing the label comes last, so a failed run leaves nothing registered and can
+    /// simply be repeated. A repository already registered under another name, as other
+    /// owners' repositories once were, keeps that name. Repeating a registration gives
+    /// the agent account the access it lacks.
     pub async fn add_project(&self, repo: &Repo) -> Result<Project> {
         let meta = self.refresh_metadata().await?;
         let name = match meta.repo_project(repo) {
@@ -221,13 +278,14 @@ impl Client {
                 return Err(registered(project, &project.repo));
             }
             if !project.board_id.is_empty() {
+                self.share_board(&project.board_id).await?;
                 return Ok(project.clone());
             }
         }
         let label = format!("{LABEL_PREFIX}{name}");
         check_label_length(&label, "")?;
         let label_id = self.claim_label(&label, &repo.to_string()).await?;
-        let details = self.read_repo(repo).await?;
+        let (details, agent) = self.read_repo(repo).await?;
         let description = board_description(&details.description, &details.url);
         let board = match meta.board(&name) {
             Some(board) => {
@@ -238,9 +296,13 @@ impl Client {
                     description,
                 };
                 self.write_descriptions(&[update]).await?;
+                self.grant(&board.id, agent.as_deref()).await?;
                 board.clone()
             }
-            None => self.create_board(&meta, &name, &description).await?,
+            None => {
+                self.create_board(&meta, &name, &description, agent.as_deref())
+                    .await?
+            }
         };
         let label_id = self
             .write_label(&meta, label_id, &label, &repo.to_string())
@@ -270,25 +332,95 @@ impl Client {
         Ok(meta)
     }
 
-    /// Confirm a code repository exists and read what its board describes.
-    async fn read_repo(&self, repo: &Repo) -> Result<RepoDetails> {
+    /// The agent account a registration gives Write access to its board, unless none is
+    /// configured or the registration runs as it by name.
+    fn agent_login(&self) -> Option<&str> {
+        let agent = self.agent_account.as_deref()?;
+        let running = self.account.as_deref();
+        (!running.is_some_and(|account| equal_fold(account, agent))).then_some(agent)
+    }
+
+    /// The agent account's user ID for a registration that reads nothing else. The
+    /// running account can be gh's active login, whose name only GitHub knows.
+    async fn read_agent(&self) -> Result<Option<String>> {
+        let Some(agent) = self.agent_login() else {
+            return Ok(None);
+        };
+        let query = format!("query($agent: String!) {{ {AGENT_FIELDS} }}");
+        match self
+            .query::<AgentFields>(&query, json!({ "agent": agent }))
+            .await
+            .ok()
+        {
+            Ok(fields) => grantee(agent, fields),
+            Err(error) if missing(&error, "agent") => Err(no_agent(agent)),
+            Err(error) => Err(error.at("reading agent account")),
+        }
+    }
+
+    /// Give the agent account Write access to a board the registration did not create.
+    async fn share_board(&self, board_id: &str) -> Result<()> {
+        let agent = self.read_agent().await?;
+        self.grant(board_id, agent.as_deref()).await
+    }
+
+    /// Give the agent account Write access to a board. GitHub keeps one role per
+    /// collaborator, so this sets that role to Write.
+    async fn grant(&self, board_id: &str, agent: Option<&str>) -> Result<()> {
+        let Some(agent) = agent else {
+            return Ok(());
+        };
+        let mutation = format!("mutation($board: ID!, $agent: ID!) {{ {GRANT} }}");
+        self.run(&mutation, json!({ "board": board_id, "agent": agent }))
+            .await
+            .at("granting board access")
+    }
+
+    /// Confirm a code repository exists and read what its board describes, with the
+    /// agent account's user ID when the board is to be shared with it.
+    async fn read_repo(&self, repo: &Repo) -> Result<(RepoDetails, Option<String>)> {
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct Response {
             repository: RepoDetails,
+            #[serde(flatten)]
+            agent: AgentFields,
         }
-        let query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { description url } }";
-        let variables = json!({ "owner": repo.owner, "name": repo.name });
-        match self.query::<Response>(query, variables).await.ok() {
-            Ok(response) => Ok(response.repository),
-            Err(error) if error.is_unknown_id() => {
-                Err(Error::message(format!("repository {repo} not found")))
+        let agent = self.agent_login();
+        let mut variables = json!({ "owner": repo.owner, "name": repo.name });
+        let (parameter, fields) = match agent {
+            Some(agent) => {
+                variables["agent"] = agent.into();
+                (", $agent: String!", format!(" {AGENT_FIELDS}"))
             }
-            Err(error) => Err(error),
-        }
+            None => ("", String::new()),
+        };
+        let query = format!(
+            "query($owner: String!, $name: String!{parameter}) {{ repository(owner: $owner, name: $name) {{ description url }}{fields} }}"
+        );
+        let response = match self.query::<Response>(&query, variables).await.ok() {
+            Ok(response) => response,
+            Err(error) => {
+                return Err(match agent {
+                    Some(agent) if missing(&error, "agent") => no_agent(agent),
+                    _ if error.is_unknown_id() => {
+                        Error::message(format!("repository {repo} not found"))
+                    }
+                    _ => error,
+                });
+            }
+        };
+        let user = agent.map(|agent| grantee(agent, response.agent));
+        Ok((response.repository, user.transpose()?.flatten()))
     }
 
-    async fn create_board(&self, meta: &Metadata, title: &str, description: &str) -> Result<Board> {
+    async fn create_board(
+        &self,
+        meta: &Metadata,
+        title: &str,
+        description: &str,
+        agent: Option<&str>,
+    ) -> Result<Board> {
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct BoardNode {
@@ -325,7 +457,7 @@ impl Client {
             .at("creating board")?;
         let node = response.created.board;
         let status_options = self
-            .write_columns(&node.id, &node.field.id, description)
+            .write_columns(&node.id, &node.field.id, description, agent)
             .await?;
         Ok(Board {
             id: node.id,
@@ -337,14 +469,15 @@ impl Client {
         })
     }
 
-    /// Replace the default status options, add a board layout view, and set the
-    /// description in one request, because a new project opens as a table with an In
-    /// Progress column.
+    /// Replace the default status options, add a board layout view, set the
+    /// description, and give the agent account Write access in one request, because a
+    /// new project opens as a table with an In Progress column.
     async fn write_columns(
         &self,
         board_id: &str,
         field_id: &str,
         description: &str,
+        agent: Option<&str>,
     ) -> Result<BTreeMap<String, String>> {
         #[derive(Default, Deserialize)]
         #[serde(default)]
@@ -361,20 +494,29 @@ impl Client {
             })
             .collect();
         let board = quote(board_id);
+        let mut variables = json!({ "description": description });
+        let (parameters, grant) = match agent {
+            Some(agent) => {
+                variables["board"] = board_id.into();
+                variables["agent"] = agent.into();
+                (", $board: ID!, $agent: ID!", format!("\n  {GRANT}"))
+            }
+            None => ("", String::new()),
+        };
         let mutation = format!(
-            "mutation($description: String!) {{
+            "mutation($description: String!{parameters}) {{
   columns: updateProjectV2Field(input: {{fieldId: {}, singleSelectOptions: [{}]}}) {{
     projectV2Field {{ ... on ProjectV2SingleSelectField {{ options {{ id name }} }} }}
   }}
   view: createProjectV2View(input: {{projectId: {board}, name: {}, layout: BOARD_LAYOUT}}) {{ clientMutationId }}
-  describe: updateProjectV2(input: {{projectId: {board}, shortDescription: $description}}) {{ clientMutationId }}
+  describe: updateProjectV2(input: {{projectId: {board}, shortDescription: $description}}) {{ clientMutationId }}{grant}
 }}",
             quote(field_id),
             columns.join(", "),
             quote(BOARD_VIEW),
         );
         let response: Response = self
-            .query(&mutation, json!({ "description": description }))
+            .query(&mutation, variables)
             .await
             .ok()
             .at("configuring board")?;
@@ -383,7 +525,8 @@ impl Client {
 
     /// Register a directory of a registered repository as a project of its own, named
     /// repository/component after the directory unless a component is given. It uses
-    /// the repository's board, so registering it writes only its label.
+    /// the repository's board, and gives the agent account Write access to it the way a
+    /// repository's registration does.
     pub async fn add_component(&self, repo: &Repo, dir: &str, component: &str) -> Result<Project> {
         valid_dir(dir)?;
         let component = if component.is_empty() {
@@ -419,8 +562,9 @@ impl Client {
         for other in meta.components(&root) {
             match (other.name == project.name, other.path == dir) {
                 // Repeating a registration gives a component registered before the
-                // Component field its option.
+                // Component field its option, and the agent account its access.
                 (true, true) => {
+                    self.share_board(&root.board_id).await?;
                     let meta = self.ensure_component_option(&meta, &root, other).await?;
                     return Ok(meta.project(&other.name).cloned().unwrap_or_default());
                 }
@@ -436,6 +580,7 @@ impl Client {
         }
         let registration = project.registration();
         let label_id = self.claim_label(&project.label(), &registration).await?;
+        self.share_board(&root.board_id).await?;
         let mut meta = self.ensure_component_option(&meta, &root, &project).await?;
         let label_id = self
             .write_label(&meta, label_id, &project.label(), &registration)
@@ -731,8 +876,13 @@ impl Client {
         self.refresh_metadata().await.map(drop)
     }
 
-    /// Count a project's tickets. A repository's counts include its components'.
+    /// Count a project's tickets. A repository's counts include its components'. A
+    /// board created or shared since the cache was written is an ordinary cache miss,
+    /// so a project without one refreshes once.
     pub async fn project_summary(&self, project: &Project) -> Result<ProjectSummary> {
+        if project.board_id.is_empty() && !self.is_fresh() {
+            self.refresh_metadata().await?;
+        }
         let (summary, _) = self
             .with_project(&project.name, async |meta, project| {
                 self.summarize(meta, project).await
@@ -798,14 +948,14 @@ impl Client {
     }
 
     /// Explain a project registered without a usable board.
-    pub(super) fn no_board(&self, project: &Project) -> Error {
+    pub fn no_board(&self, project: &Project) -> Error {
         let account = match &self.account {
             Some(account) => format!("GitHub account {account}"),
             None => "the current GitHub account".to_owned(),
         };
         Error::BoardMissing(format!(
-            "project {} is registered but its board is missing or inaccessible to {account}: ask the tracker owner to verify the board and this account's Write access in Settings > Manage access",
-            project.name
+            "project {} is registered but its board is missing or inaccessible to {account}: ask the tracker owner to run issue-tracker project add {}, which recreates a missing board and gives the configured agent account Write access to it",
+            project.name, project.repo
         ))
     }
 }

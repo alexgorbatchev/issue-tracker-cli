@@ -728,7 +728,7 @@ impl Client {
         Ok(project)
     }
 
-    fn is_fresh(&self) -> bool {
+    pub(super) fn is_fresh(&self) -> bool {
         self.state.borrow().fresh
     }
 
