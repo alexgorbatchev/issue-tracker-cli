@@ -549,7 +549,7 @@ fn project() -> Spec {
         "Manage the repositories registered with the tracker",
         vec![
             Spec::new("add", "Register a repository, or a directory of one, and create its label and board", Action::ProjectAdd)
-                .long("Registers a repository with its own label and board. With --path, registers a directory of an already registered repository as a component: a project with its own label on the repository's board.")
+                .long("Registers a repository with its own label and board. With --path, registers a directory of an already registered repository as a component: a project with its own label on the repository's board. When agent_account names another account, gives it Write access to the board; repeating the command restores that access.")
                 .takes("[owner/repo]", Arity::AtMost(1))
                 .arg("[owner/repo]", "Repository to register; defaults to the current repository")
                 .text("path", "Register this directory, relative to the top of the repository, as a component")

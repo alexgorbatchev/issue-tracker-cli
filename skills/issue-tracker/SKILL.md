@@ -4,7 +4,7 @@ description: "Use when managing tickets or projects with the issue-tracker CLI."
 author: alexgorbatchev
 metadata:
   created_on: 2026-11-01 10:52
-  last_modified: 2026-12-02 11:17
+  last_modified: 2026-12-09 15:13
   status: current
 ---
 

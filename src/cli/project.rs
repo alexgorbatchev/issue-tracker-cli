@@ -39,6 +39,10 @@ impl App<'_> {
             .require_project(name.map(String::as_str), "name a project")
             .await?;
         let summary = session.client.project_summary(&project).await?;
+        if summary.project.board_id.is_empty() {
+            self.output
+                .warn(session.client.no_board(&summary.project))?;
+        }
         self.output.summary(&summary)
     }
 

@@ -17,13 +17,23 @@ struct Scratch {
 }
 
 fn scratch(routes: impl IntoIterator<Item = Route>) -> Scratch {
+    scratch_as(routes, None, None)
+}
+
+/// A scratch client that runs as `account` with `agent` as the agent account.
+fn scratch_as(
+    routes: impl IntoIterator<Item = Route>,
+    account: Option<&str>,
+    agent: Option<&str>,
+) -> Scratch {
     let cache = tempfile::tempdir().unwrap();
     let github = GitHub::new(routes);
     let mut client = Client::new(Options {
         repo: Repo::parse("o/tracker").unwrap(),
         cache_dir: cache.path().to_path_buf(),
         require_private: false,
-        account: None,
+        account: account.map(str::to_owned),
+        agent_account: agent.map(str::to_owned),
         transport: Some(github.clone()),
         token: Some("tok".into()),
         cancel: Cancel::default(),
@@ -353,4 +363,389 @@ async fn long_text_is_refused_before_any_request() {
     ]);
     let error = run.client.add_comment(1, &fits, &[file]).await.unwrap_err();
     assert!(error.to_string().starts_with("body is 65"), "{error}");
+}
+
+const READ_AGENT: &str = "query($agent: String!)";
+const GRANT_ROUTE: &str = "grant: updateProjectV2Collaborators";
+
+fn agent_fields(viewer: &str) -> String {
+    json!({"data": {"viewer": {"login": viewer}, "agent": {"id": "U9"}}}).to_string()
+}
+
+/// The routes a registration of o/new, which has no label or board yet, reads and writes.
+fn new_project(viewer: &str) -> Vec<Route> {
+    let mut routes = metadata();
+    routes.extend([
+        route(
+            "label(name: $label)",
+            r#"{"data":{"repository":{"label":null}}}"#,
+        ),
+        route(
+            "{ description url }",
+            json!({"data": {"repository": {"description": "d", "url": "https://github.com/o/new"},
+                "viewer": {"login": viewer}, "agent": {"id": "U9"}}})
+            .to_string(),
+        ),
+        route(
+            "createProjectV2(input",
+            r#"{"data":{"createProjectV2":{"projectV2":{"id":"B9","url":"https://b/9","field":{"id":"F9"}}}}}"#,
+        ),
+        route(
+            "columns: updateProjectV2Field",
+            r#"{"data":{"columns":{"projectV2Field":{"options":[{"id":"t","name":"Todo"}]}}}}"#,
+        ),
+        route(
+            "createLabel(input",
+            r#"{"data":{"createLabel":{"label":{"id":"L9"}}}}"#,
+        ),
+    ]);
+    routes
+}
+
+fn sent<'a>(requests: &'a [crate::github::fake::Recorded], text: &str) -> Vec<&'a Value> {
+    let found = requests
+        .iter()
+        .filter(|request| request.description.contains(text));
+    found.map(|request| &request.variables).collect()
+}
+
+#[tokio::test]
+async fn registering_a_project_gives_the_agent_account_write_access() {
+    let run = scratch_as(new_project("owner"), None, Some("bot"));
+    let project = run
+        .client
+        .add_project(&Repo::parse("o/new").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        (project.board_id.as_str(), project.label_id.as_str()),
+        ("B9", "L9")
+    );
+    let requests = run.github.requests();
+    // The agent is read with the repository and granted with the board's columns, so
+    // sharing the board costs no request of its own.
+    assert_eq!(requests.len(), 9);
+    assert_eq!(sent(&requests, "{ description url }")[0]["agent"], "bot");
+    let configured = sent(&requests, "columns: updateProjectV2Field");
+    assert_eq!(
+        (&configured[0]["board"], &configured[0]["agent"]),
+        (&json!("B9"), &json!("U9"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.description.contains("role: WRITER")
+                && request.description.contains("columns:"))
+    );
+}
+
+#[tokio::test]
+async fn repeating_a_registration_repairs_the_agent_accounts_access() {
+    let mut routes = metadata();
+    routes.push(route(READ_AGENT, agent_fields("owner")));
+    routes.push(route(GRANT_ROUTE, r#"{"data":{}}"#));
+    let run = scratch_as(routes, Some("owner"), Some("bot"));
+    let project = run
+        .client
+        .add_project(&Repo::parse("o/go-tui").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(project.board_id, "B1");
+    let requests = run.github.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(sent(&requests, READ_AGENT)[0]["agent"], "bot");
+    assert_eq!(
+        sent(&requests, GRANT_ROUTE)[0],
+        &json!({"board": "B1", "agent": "U9"})
+    );
+}
+
+#[tokio::test]
+async fn no_access_is_granted_without_another_agent_account() {
+    // No agent account: the registration reads and writes exactly what it did before.
+    let run = scratch_as(new_project("owner"), None, None);
+    run.client
+        .add_project(&Repo::parse("o/new").unwrap())
+        .await
+        .unwrap();
+    let requests = run.github.requests();
+    assert_eq!(requests.len(), 9);
+    assert!(
+        sent(&requests, "{ description url }")[0]
+            .get("agent")
+            .is_none()
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.description.contains("viewer")
+                && !request.description.contains("updateProjectV2Collaborators"))
+    );
+
+    // The agent account runs the registration by name: nothing to read or grant.
+    let run = scratch_as(metadata(), Some("Bot"), Some("bot"));
+    run.client
+        .add_project(&Repo::parse("o/go-tui").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(run.github.count(), 2);
+
+    // gh's active login turns out to be the agent account.
+    let run = scratch_as(new_project("BOT"), None, Some("bot"));
+    run.client
+        .add_project(&Repo::parse("o/new").unwrap())
+        .await
+        .unwrap();
+    let requests = run.github.requests();
+    assert!(
+        sent(&requests, "columns: updateProjectV2Field")[0]
+            .get("agent")
+            .is_none()
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.description.contains("updateProjectV2Collaborators"))
+    );
+
+    let mut routes = metadata();
+    routes.push(route(READ_AGENT, agent_fields("bot")));
+    let run = scratch_as(routes, None, Some("bot"));
+    run.client
+        .add_project(&Repo::parse("o/go-tui").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(run.github.count(), 3);
+}
+
+#[tokio::test]
+async fn an_unknown_agent_account_is_refused_before_anything_is_written() {
+    let unknown = json!({"data": {"viewer": {"login": "owner"}, "agent": null}, "errors": [
+        {"type": "NOT_FOUND", "path": ["agent"], "message": "Could not resolve to a User with the login of 'ghost'."}]})
+    .to_string();
+    let refused = "agent_account ghost is not a GitHub user: correct agent_account in config.toml or ISSUE_TRACKER_AGENT_ACCOUNT";
+
+    let mut routes = metadata();
+    routes.push(route(READ_AGENT, unknown.clone()));
+    let run = scratch_as(routes, None, Some("ghost"));
+    let error = run
+        .client
+        .add_project(&Repo::parse("o/go-tui").unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), refused);
+    assert_eq!(run.github.count(), 3);
+
+    let mut routes = metadata();
+    routes.push(route(
+        "label(name: $label)",
+        r#"{"data":{"repository":{"label":null}}}"#,
+    ));
+    let mut repository: Value = serde_json::from_str(&unknown).unwrap();
+    repository["data"]["repository"] = json!({"description": "d", "url": "u"});
+    routes.push(route("{ description url }", repository.to_string()));
+    let run = scratch_as(routes, None, Some("ghost"));
+    let error = run
+        .client
+        .add_project(&Repo::parse("o/new").unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), refused);
+    let requests = run.github.requests();
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.description.contains("mutation"))
+    );
+
+    // A user GitHub returns without an ID is no more usable.
+    let mut routes = metadata();
+    routes.push(route(
+        READ_AGENT,
+        r#"{"data":{"viewer":{"login":"owner"},"agent":{}}}"#,
+    ));
+    let run = scratch_as(routes, None, Some("ghost"));
+    let error = run
+        .client
+        .add_project(&Repo::parse("o/go-tui").unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), refused);
+}
+
+#[tokio::test]
+async fn a_failed_grant_fails_the_registration() {
+    let mut routes = metadata();
+    routes.push(route(READ_AGENT, agent_fields("owner")));
+    routes.push(route(
+        GRANT_ROUTE,
+        r#"{"errors":[{"type":"FORBIDDEN","message":"no"}]}"#,
+    ));
+    let run = scratch_as(routes, None, Some("bot"));
+    let error = run
+        .client
+        .add_project(&Repo::parse("o/go-tui").unwrap())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().starts_with("granting board access: "),
+        "{error}"
+    );
+
+    let mut routes = metadata();
+    routes.push(route(READ_AGENT, "{}").status(502));
+    let run = scratch_as(routes, None, Some("bot"));
+    let error = run
+        .client
+        .add_project(&Repo::parse("o/go-tui").unwrap())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().starts_with("reading agent account: "),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn registering_a_component_shares_its_repositorys_board() {
+    let mut routes = metadata();
+    routes.extend([
+        route(
+            "label(name: $label)",
+            r#"{"data":{"repository":{"label":null}}}"#,
+        ),
+        route(READ_AGENT, agent_fields("owner")),
+        route(GRANT_ROUTE, r#"{"data":{}}"#),
+        route(
+            "createProjectV2Field(input",
+            r#"{"data":{"createProjectV2Field":{"projectV2Field":{"id":"C","options":[{"id":"c1","name":"docs"}]}}}}"#,
+        ),
+        route(
+            "createLabel(input",
+            r#"{"data":{"createLabel":{"label":{"id":"LD"}}}}"#,
+        ),
+    ]);
+    let run = scratch_as(routes, None, Some("bot"));
+    let repo = Repo::parse("o/go-tui").unwrap();
+    let component = run
+        .client
+        .add_component(&repo, "site/docs", "")
+        .await
+        .unwrap();
+    assert_eq!(component.name, "go-tui/docs");
+    let requests = run.github.requests();
+    assert_eq!(
+        sent(&requests, GRANT_ROUTE),
+        [&json!({"board": "B1", "agent": "U9"})]
+    );
+    // The grant comes after the label check and before anything else is written.
+    let order: Vec<_> = requests
+        .iter()
+        .map(|request| request.description.as_str())
+        .filter(|query| query.contains("mutation"))
+        .collect();
+    assert!(order[0].contains(GRANT_ROUTE), "{order:?}");
+
+    // Repeating it repairs the access too.
+    let mut routes = component_metadata();
+    routes.push(route(READ_AGENT, agent_fields("owner")));
+    routes.push(route(GRANT_ROUTE, r#"{"data":{}}"#));
+    let run = scratch_as(routes, None, Some("bot"));
+    run.client
+        .add_component(&repo, "site/docs", "")
+        .await
+        .unwrap();
+    assert_eq!(sent(&run.github.requests(), GRANT_ROUTE).len(), 1);
+}
+
+/// Metadata with go-tui's docs component registered and given its Component option.
+fn component_metadata() -> Vec<Route> {
+    let repository = json!({
+        "id": "R", "isPrivate": true, "owner": {"id": "O"},
+        "defaultBranchRef": {"target": {"oid": "s"}},
+        "labels": {"nodes": [
+            {"id": "L1", "name": "repo:go-tui", "description": "o/go-tui"},
+            {"id": "LD", "name": "repo:go-tui/docs", "description": "o/go-tui:site/docs"}]},
+        "projectsV2": {"nodes": [{"id": "B1", "title": "go-tui", "url": "https://b/1",
+            "field": {"id": "F", "options": [{"id": "t", "name": "Todo"}]},
+            "fields": {"nodes": [{"id": "C", "name": "Component",
+                "options": [{"id": "c1", "name": "docs"}]}]}}]},
+    });
+    vec![
+        route(
+            "labels(first: 100, query",
+            json!({"data": {"repository": repository}}).to_string(),
+        ),
+        route(
+            "r0: repository",
+            r#"{"data":{"r0":{"isPrivate":true},"r1":{"isPrivate":true}}}"#,
+        ),
+    ]
+}
+
+/// Metadata where go-tui is registered but its board is not visible.
+fn boardless() -> Vec<Route> {
+    let repository = json!({
+        "id": "R", "isPrivate": true, "owner": {"id": "O"},
+        "defaultBranchRef": {"target": {"oid": "s"}},
+        "labels": {"nodes": [{"id": "L1", "name": "repo:go-tui", "description": "o/go-tui"}]},
+        "projectsV2": {"nodes": []},
+    });
+    vec![
+        route(
+            "labels(first: 100, query",
+            json!({"data": {"repository": repository}}).to_string(),
+        ),
+        route("r0: repository", r#"{"data":{"r0":{"isPrivate":true}}}"#),
+        route(
+            "open: search",
+            r#"{"data":{"open":{"issueCount":2},"closed":{"issueCount":5}}}"#,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_summary_of_a_project_without_a_board_reads_the_boards_again() {
+    let run = scratch_as(boardless(), Some("bot"), None);
+    let project = run.client.resolve_project("go-tui").await.unwrap();
+    assert!(project.board_id.is_empty());
+    // Metadata read during this run is not read again.
+    let summary = run.client.project_summary(&project).await.unwrap();
+    assert_eq!((summary.open, summary.closed), (2, 5));
+    assert!(summary.project.board_url.is_empty());
+    assert_eq!(run.github.count(), 3);
+    assert_eq!(
+        run.client.no_board(&summary.project).to_string(),
+        "project go-tui is registered but its board is missing or inaccessible to GitHub account bot: ask the tracker owner to run issue-tracker project add o/go-tui, which recreates a missing board and gives the configured agent account Write access to it"
+    );
+
+    // A cache written before the board was shared is read again once.
+    let github = GitHub::new({
+        let mut routes = metadata();
+        routes.push(route(
+            "search(query: $search",
+            r#"{"data":{"repository":{"isPrivate":true},"search":{"nodes":[]}}}"#,
+        ));
+        routes.push(route(
+            "open: search",
+            r#"{"data":{"open":{"issueCount":0},"closed":{"issueCount":0}}}"#,
+        ));
+        routes
+    });
+    let client = Client::new(Options {
+        repo: Repo::parse("o/tracker").unwrap(),
+        cache_dir: run._cache.path().to_path_buf(),
+        require_private: false,
+        account: Some("bot".into()),
+        agent_account: None,
+        transport: Some(github.clone()),
+        token: Some("tok".into()),
+        cancel: Cancel::default(),
+    })
+    .unwrap();
+    let project = client.resolve_project("go-tui").await.unwrap();
+    assert_eq!(github.count(), 0);
+    let summary = client.project_summary(&project).await.unwrap();
+    assert_eq!(summary.project.board_url, "https://b/1");
+    assert_eq!(count(&github, "labels(first: 100, query"), 1);
 }
