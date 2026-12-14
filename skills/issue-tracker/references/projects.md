@@ -39,6 +39,13 @@ Prints `project`, `repository`, `path`, `visibility`, `board`, `open`, and `clos
 Prints one tab-separated line per project: name, repository, visibility, board URL, path. The path is `.` for a whole repository. A component shows its repository's board. Visibility is `private`, `public`, or `unknown`; `unknown` means the repository is missing, inaccessible, or its privacy could not be established.
 
 
+## issue-tracker project move <project> <owner/repo>
+
+Points a repository's project at its repository after the repository moved to another owner or was renamed on GitHub. The project takes the name `project add` would give `<owner/repo>`, and its label, its components' labels and registrations, and its board's title and description are rewritten in place, so every ticket, open or closed, keeps its project, its component, and its board status. A taken handoff slot moves to the new repository. Prints `moved project <old> to <new> for <owner/repo>`.
+
+Fails when the project is a component (move its repository's project), when `<owner/repo>` is the project's repository or is registered as another project, when the new name is registered, when a label the move would rename to already exists, when a new label name exceeds 50 characters or a component's registration would exceed GitHub's description limit, or when the repository is not found. Nothing is written before these checks pass. The project's own label is renamed last, so repeating the command after a partial failure finishes the move.
+
+
 ## issue-tracker project rm <project>
 
 Unregisters a project with no open tickets and keeps the label on closed tickets, with the description `removed: <owner/repo>`, or `removed: <owner/repo>:<path>` for a component, so that only that registration can take the label back. A component registered before removals were recorded whose `removed: <owner/repo>:<path>` would exceed GitHub's 100 characters keeps `removed: <owner/repo>` instead, and any component of that repository under the same name can take it back. For a repository, labels closed tickets that were only on the board, then deletes the board. A component's board belongs to its repository and stays; its `Component` option is deleted, and the field with the last option, so tickets that named it belong to the repository. Fails for a repository with registered components until they are removed.

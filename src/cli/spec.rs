@@ -20,6 +20,7 @@ pub enum Action {
     ProjectInspect,
     ProjectList,
     ProjectRm,
+    ProjectMove,
     ProjectSync,
     ProjectScan,
     ProjectImport,
@@ -560,6 +561,13 @@ fn project() -> Spec {
                 .takes("[project]", Arity::AtMost(1))
                 .arg("[project]", "Project name; defaults to the current repository"),
             Spec::new("list", "List registered projects", Action::ProjectList),
+            Spec::new("move", "Point a project at its repository's new owner or name", Action::ProjectMove)
+                .long("Renames a repository's project after its repository moved to another owner or was renamed on GitHub. The project takes the name a registration of the new repository would get, and its label, its components' labels, and its board are renamed in place, so every ticket keeps its project and status. An open handoff moves with it. Repeating it after a partial failure is safe.")
+                .takes("<project> <owner/repo>", Arity::Exactly(2))
+                .arg("<project>", "Project to move")
+                .arg("<owner/repo>", "Repository's new owner and name")
+                .mutates()
+                .owner_only(),
             Spec::new("rm", "Unregister a project with no open tickets and delete a repository's board", Action::ProjectRm)
                 .takes("<project>", Arity::Exactly(1))
                 .arg("<project>", "Project to unregister")

@@ -439,6 +439,30 @@ impl Client {
         }
     }
 
+    /// Move a repository's handoff slot to the repository's new owner or name, when
+    /// the slot is taken. A slot already at the new name, left by a move that failed
+    /// partway, is kept.
+    pub(super) async fn move_slot(&self, from: &str, to: &str) -> Result<()> {
+        let place = || format!("moving the handoff slot of {from}");
+        let path = format!("repos/{}/git/ref/{REF_PREFIX}{from}", self.repo);
+        match self.rest(Method::GET, &path, None).await {
+            Ok(_) => {}
+            Err(error) if error.is_not_found() => return Ok(()),
+            Err(error) => return Err(error.describe().at(place())),
+        }
+        match self.create_ref(&format!("{REF_PREFIX}{to}")).await? {
+            Err(error) if !error.is_claim_conflict() => {
+                return Err(error.describe().at(place()));
+            }
+            _ => {}
+        }
+        let path = format!("{}/{REF_PREFIX}{from}", self.refs_path());
+        match self.rest(Method::DELETE, &path, None).await {
+            Err(error) if !error.is_unprocessable() => Err(error.describe().at(place())),
+            _ => Ok(()),
+        }
+    }
+
     async fn delete_slot(&self, project: &Project) -> Result<()> {
         self.free_slot(project).await.map(drop)
     }

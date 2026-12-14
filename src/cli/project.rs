@@ -62,6 +62,17 @@ impl App<'_> {
         self.output.report(format!("removed project {name}"))
     }
 
+    pub(super) async fn project_move(&mut self, run: &Invocation<'_>) -> Result<()> {
+        let repo = Repo::parse(&run.args[1])?;
+        let session = self.open(run)?;
+        let name = &run.args[0];
+        let project = session.client.move_project(name, &repo).await?;
+        self.output.report(format!(
+            "moved project {name} to {} for {}",
+            project.name, project.repo
+        ))
+    }
+
     pub(super) async fn project_sync(&mut self, run: &Invocation<'_>) -> Result<()> {
         let all = run.switch("all-projects");
         if all && run.args.len() == 1 {
