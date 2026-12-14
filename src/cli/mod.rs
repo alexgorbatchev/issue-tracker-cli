@@ -126,6 +126,7 @@ impl App<'_> {
             Action::ProjectInspect => self.project_inspect(run).await,
             Action::ProjectList => self.project_list(run).await,
             Action::ProjectRm => self.project_rm(run).await,
+            Action::ProjectMove => self.project_move(run).await,
             Action::ProjectSync => self.project_sync(run).await,
             Action::ProjectScan => self.project_scan(run).await,
             Action::ProjectImport => self.project_import(run).await,

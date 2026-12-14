@@ -876,6 +876,184 @@ impl Client {
         self.refresh_metadata().await.map(drop)
     }
 
+    /// Point a repository's project at the repository's new owner or name. The project
+    /// takes the name a new registration of that repository would get, and its label,
+    /// its components' labels, and its board are renamed in place, so every ticket,
+    /// open or closed, keeps its project and its status. An open handoff's slot moves
+    /// with it. Everything is checked before anything is written, and the project's
+    /// own label is written last, so a failed move can simply be repeated.
+    pub async fn move_project(&self, name: &str, repo: &Repo) -> Result<Project> {
+        let meta = self.refresh_metadata().await?;
+        let project = meta.known_project(name)?;
+        if project.is_component() {
+            return Err(Error::message(format!(
+                "project {} is a component, which follows its repository: move project {}",
+                quote(name),
+                project.root()
+            )));
+        }
+        if project.repo == repo.to_string() {
+            return Err(registered(project, &project.repo));
+        }
+        if let Some(other) = meta.repo_project(repo)
+            && other.name != project.name
+        {
+            return Err(registered(other, &other.repo));
+        }
+        let renamed = self.project_name(repo);
+        if let Some(taken) = meta.project(&renamed)
+            && taken.name != project.name
+        {
+            return Err(registered(taken, &taken.repo));
+        }
+        let moved = |from: &Project| -> Project {
+            let name = match from.is_component() {
+                true => format!("{renamed}/{}", from.component_name()),
+                false => renamed.clone(),
+            };
+            Project {
+                name,
+                repo: repo.to_string(),
+                ..from.clone()
+            }
+        };
+        let mut family: Vec<(&Project, Project)> = meta
+            .components(project)
+            .into_iter()
+            .map(|component| (component, moved(component)))
+            .collect();
+        // The project's own label goes last, because it is what registers the move.
+        family.push((project, moved(project)));
+        for (_, to) in &family {
+            check_label_length(&to.label(), "")?;
+            if to.is_component() {
+                check_description(&to.registration())?;
+            }
+        }
+        let details = self.read_move(repo, &family).await?;
+        self.move_slot(&project.repo, &repo.to_string()).await?;
+        let mut fields = Vec::new();
+        let mut variables = serde_json::Map::new();
+        if !project.board_id.is_empty() {
+            fields.push(
+                "board: updateProjectV2(input: {projectId: $board, title: $title, shortDescription: $description}) { clientMutationId }"
+                    .to_owned(),
+            );
+            variables.insert("board".into(), project.board_id.clone().into());
+            variables.insert("title".into(), renamed.clone().into());
+            let description = board_description(&details.description, &details.url);
+            variables.insert("description".into(), description.into());
+        }
+        for (i, (from, to)) in family.iter().enumerate() {
+            fields.push(format!(
+                "label{i}: updateLabel(input: {{id: $id{i}, name: $name{i}, description: $registration{i}}}) {{ clientMutationId }}"
+            ));
+            variables.insert(format!("id{i}"), from.label_id.clone().into());
+            variables.insert(format!("name{i}"), to.label().into());
+            variables.insert(format!("registration{i}"), to.label_description().into());
+        }
+        let parameters: Vec<_> = variables
+            .keys()
+            .map(|key| {
+                let kind = if key == "board" || key.starts_with("id") {
+                    "ID!"
+                } else {
+                    "String!"
+                };
+                format!("${key}: {kind}")
+            })
+            .collect();
+        let mutation = format!(
+            "mutation({}) {{\n  {}\n}}",
+            parameters.join(", "),
+            fields.join("\n  ")
+        );
+        self.run(&mutation, Value::Object(variables))
+            .await
+            .at("moving project")?;
+        let mut meta = (*self.refresh_metadata().await?).clone();
+        // GitHub can list a renamed board under its old title a moment after renaming
+        // it, so the cache gets the title this move wrote.
+        if meta.board(&renamed).is_none()
+            && let Some(board) = meta
+                .boards
+                .iter_mut()
+                .find(|board| board.id == project.board_id)
+        {
+            renamed.clone_into(&mut board.title);
+            meta.link_boards();
+            meta = (*self.save_metadata(meta)?).clone();
+        }
+        Ok(meta
+            .project(&renamed)
+            .cloned()
+            .unwrap_or_else(|| moved(project)))
+    }
+
+    /// Read what the moved project's board describes and confirm that no label holds
+    /// a name the move gives, in one request. Renaming a label onto another would fail
+    /// partway through the move.
+    async fn read_move(&self, repo: &Repo, family: &[(&Project, Project)]) -> Result<RepoDetails> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct LabelId {
+            id: String,
+        }
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Response {
+            code: RepoDetails,
+            repository: BTreeMap<String, Option<LabelId>>,
+        }
+        let renamed: Vec<_> = family
+            .iter()
+            .filter(|(from, to)| !equal_fold(&from.label(), &to.label()))
+            .map(|(_, to)| to.label())
+            .collect();
+        let mut variables = json!({ "codeOwner": repo.owner, "codeName": repo.name });
+        let mut parameters = String::from("$codeOwner: String!, $codeName: String!");
+        let mut tracker = String::new();
+        if !renamed.is_empty() {
+            parameters.push_str(", $owner: String!, $name: String!");
+            let labels: Vec<_> = (0..renamed.len())
+                .map(|i| {
+                    parameters.push_str(&format!(", $label{i}: String!"));
+                    format!("label{i}: label(name: $label{i}) {{ id }}")
+                })
+                .collect();
+            tracker = format!(
+                "\n  repository(owner: $owner, name: $name) {{ {} }}",
+                labels.join(" ")
+            );
+            for (i, label) in renamed.iter().enumerate() {
+                variables[format!("label{i}")] = label.clone().into();
+            }
+            variables = self.variables(variables);
+        }
+        let query = format!(
+            "query({parameters}) {{\n  code: repository(owner: $codeOwner, name: $codeName) {{ description url }}{tracker}\n}}"
+        );
+        let response = match self.query::<Response>(&query, variables).await.ok() {
+            Ok(response) => response,
+            Err(error) if missing(&error, "code") => {
+                return Err(Error::message(format!("repository {repo} not found")));
+            }
+            Err(error) => return Err(error.at("reading repository")),
+        };
+        for (i, label) in renamed.iter().enumerate() {
+            if response
+                .repository
+                .get(&format!("label{i}"))
+                .is_some_and(Option::is_some)
+            {
+                return Err(Error::message(format!(
+                    "label {label} already exists: rename or delete it on GitHub before moving the project"
+                )));
+            }
+        }
+        Ok(response.code)
+    }
+
     /// Count a project's tickets. A repository's counts include its components'. A
     /// board created or shared since the cache was written is an ordinary cache miss,
     /// so a project without one refreshes once.

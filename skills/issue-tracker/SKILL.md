@@ -4,7 +4,7 @@ description: "Use when managing tickets or projects with the issue-tracker CLI."
 author: alexgorbatchev
 metadata:
   created_on: 2026-11-01 10:52
-  last_modified: 2026-12-09 15:13
+  last_modified: 2026-12-14 12:00
   status: current
 ---
 
@@ -42,7 +42,7 @@ Visibility is `private`, `public`, or `unknown`. A missing or access-denied repo
 Read the applicable reference before using options or behavior beyond the common workflow:
 
 - [Tickets](references/tickets.md): creation, listing/filtering, priority, claims, status, closing, labels, comments, and blockers.
-- [Projects](references/projects.md): registration, components, project selection, board routing, scanning, and imports.
+- [Projects](references/projects.md): registration, components, moving a project to a renamed or transferred repository, project selection, board routing, scanning, and imports.
 - [Epics](references/epics.md): planning multi-ticket work and managing parent membership or completion.
 - [Handoffs](references/handoffs.md): transferring unfinished work, resuming it, or recovering a handoff slot.
 - [Attachments](references/attachments.md): uploading, downloading, removing, or pruning files.

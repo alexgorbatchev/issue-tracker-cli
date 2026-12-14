@@ -749,3 +749,277 @@ async fn a_summary_of_a_project_without_a_board_reads_the_boards_again() {
     assert_eq!(summary.project.board_url, "https://b/1");
     assert_eq!(count(&github, "labels(first: 100, query"), 1);
 }
+
+const READ_MOVE: &str = "code: repository";
+const MOVE: &str = "label0: updateLabel";
+const GET_SLOT: &str = "GET api.github.com/repos/o/tracker/git/ref/";
+const CREATE_SLOT: &str = "POST api.github.com/repos/o/tracker/git/refs";
+const DELETE_SLOT: &str = "DELETE api.github.com/repos/o/tracker/git/refs/";
+
+/// The routes of moving go-tui and its docs component to n/tui, where `slot` answers
+/// the read of go-tui's handoff slot.
+fn moving(slot: u16) -> Vec<Route> {
+    let mut routes = component_metadata();
+    routes[0] = routes[0].clone().once();
+    // GitHub still lists the board under its old title after renaming it.
+    let repository = json!({
+        "id": "R", "isPrivate": true, "owner": {"id": "O"},
+        "defaultBranchRef": {"target": {"oid": "s"}},
+        "labels": {"nodes": [
+            {"id": "L1", "name": "repo:n/tui", "description": "n/tui"},
+            {"id": "LD", "name": "repo:n/tui/docs", "description": "n/tui:site/docs"}]},
+        "projectsV2": {"nodes": [{"id": "B1", "title": "go-tui", "url": "https://b/1",
+            "field": {"id": "F", "options": [{"id": "t", "name": "Todo"}]},
+            "fields": {"nodes": [{"id": "C", "name": "Component",
+                "options": [{"id": "c1", "name": "docs"}]}]}}]},
+    });
+    routes.extend([
+        route(
+            "labels(first: 100, query",
+            json!({"data": {"repository": repository}}).to_string(),
+        ),
+        route(
+            READ_MOVE,
+            json!({"data": {"code": {"description": "TUI kit", "url": "https://github.com/n/tui"},
+                "repository": {"label0": null, "label1": null}}})
+            .to_string(),
+        ),
+        route(GET_SLOT, "{}").status(slot),
+        route(CREATE_SLOT, "{}").status(201),
+        route(DELETE_SLOT, "").status(204),
+        route(MOVE, r#"{"data":{}}"#),
+    ]);
+    routes
+}
+
+#[tokio::test]
+async fn moving_a_project_renames_its_labels_and_board_and_carries_its_handoff_slot() {
+    let run = scratch(moving(200));
+    let project = run
+        .client
+        .move_project("go-tui", &Repo::parse("n/tui").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            project.name.as_str(),
+            project.repo.as_str(),
+            project.board_id.as_str()
+        ),
+        ("n/tui", "n/tui", "B1")
+    );
+    let requests = run.github.requests();
+    // Metadata, the check, the slot's read, create, and delete, the move, and metadata.
+    assert_eq!(requests.len(), 9);
+    let read = sent(&requests, READ_MOVE)[0];
+    assert_eq!(
+        (
+            &read["codeOwner"],
+            &read["codeName"],
+            &read["label0"],
+            &read["label1"]
+        ),
+        (
+            &json!("n"),
+            &json!("tui"),
+            &json!("repo:n/tui/docs"),
+            &json!("repo:n/tui")
+        )
+    );
+    let moved = sent(&requests, MOVE)[0];
+    assert_eq!(
+        moved,
+        &json!({
+            "board": "B1", "title": "n/tui", "description": "TUI kit\n\nhttps://github.com/n/tui",
+            "id0": "LD", "name0": "repo:n/tui/docs", "registration0": "n/tui:site/docs",
+            "id1": "L1", "name1": "repo:n/tui", "registration1": "n/tui",
+        })
+    );
+    let mutation = requests
+        .iter()
+        .find(|r| r.description.contains(MOVE))
+        .unwrap();
+    // The project's own label is renamed last, so a repeat finds the project.
+    assert!(mutation.description.find("label0:") < mutation.description.find("label1:"));
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.description.ends_with("git/ref/handoffs/o/go-tui"))
+    );
+    let created = requests
+        .iter()
+        .find(|r| r.description.starts_with("POST api"))
+        .unwrap();
+    assert!(
+        created.body.contains("refs/handoffs/n/tui"),
+        "{}",
+        created.body
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.description.ends_with("git/refs/handoffs/o/go-tui")
+                && r.description.starts_with("DELETE"))
+    );
+    // The renamed board is cached under its new title, so the project keeps it.
+    let cached = run.client.resolve_project("n/tui/docs").await.unwrap();
+    assert_eq!(cached.board_id, "B1");
+    assert_eq!(run.github.count(), 9);
+}
+
+#[tokio::test]
+async fn moving_a_project_without_a_handoff_leaves_the_slots_alone() {
+    let run = scratch(moving(404));
+    run.client
+        .move_project("go-tui", &Repo::parse("n/tui").unwrap())
+        .await
+        .unwrap();
+    let requests = run.github.requests();
+    // Metadata, the check, the slot's read, the move, and metadata.
+    assert_eq!(requests.len(), 7);
+    assert_eq!(
+        count(&run.github, CREATE_SLOT) + count(&run.github, DELETE_SLOT),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_repeated_move_keeps_a_slot_a_failed_move_already_created() {
+    let mut routes = moving(200);
+    let conflict = r#"{"message":"Reference already exists"}"#;
+    for route in &mut routes {
+        if route.matches == CREATE_SLOT {
+            *route = route.clone().status(422);
+            route.body = conflict.into();
+        }
+    }
+    let run = scratch(routes);
+    run.client
+        .move_project("go-tui", &Repo::parse("n/tui").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(count(&run.github, DELETE_SLOT), 1);
+}
+
+#[tokio::test]
+async fn a_move_is_refused_before_anything_is_written() {
+    let exists = json!({"data": {"code": {"description": "", "url": "https://github.com/n/tui"},
+        "repository": {"label0": null, "label1": {"id": "LX"}}}})
+    .to_string();
+    let missing = json!({"data": {"code": null}, "errors": [
+        {"type": "NOT_FOUND", "path": ["code"], "message": "Could not resolve to a Repository."}]})
+    .to_string();
+    let cases: Vec<(&str, &str, Option<String>, &str)> = vec![
+        (
+            "go-tui/docs",
+            "n/tui",
+            None,
+            "project \"go-tui/docs\" is a component, which follows its repository: move project go-tui",
+        ),
+        (
+            "go-tui",
+            "o/go-tui",
+            None,
+            "project \"go-tui\" is already registered for o/go-tui",
+        ),
+        (
+            "go-tui",
+            "n/tui",
+            Some(exists),
+            "label repo:n/tui already exists: rename or delete it on GitHub before moving the project",
+        ),
+        (
+            "go-tui",
+            "n/tui",
+            Some(missing),
+            "repository n/tui not found",
+        ),
+        (
+            "ghost",
+            "n/tui",
+            None,
+            "unknown project \"ghost\": register it with project add",
+        ),
+    ];
+    for (name, repo, read, refused) in cases {
+        let mut routes = component_metadata();
+        if let Some(read) = read {
+            routes.push(route(READ_MOVE, read));
+        }
+        let run = scratch(routes);
+        let error = run
+            .client
+            .move_project(name, &Repo::parse(repo).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), refused);
+        let requests = run.github.requests();
+        assert!(
+            requests
+                .iter()
+                .all(|r| !r.description.starts_with("mutation")
+                    && !r.description.contains("api.github.com/repos")),
+            "{name} {repo}"
+        );
+    }
+
+    // A repository registered as another project, and a name another project holds.
+    let repository = json!({
+        "id": "R", "isPrivate": true, "owner": {"id": "O"},
+        "defaultBranchRef": {"target": {"oid": "s"}},
+        "labels": {"nodes": [
+            {"id": "L1", "name": "repo:go-tui", "description": "o/go-tui"},
+            {"id": "L2", "name": "repo:lib", "description": "o/lib"},
+            {"id": "L3", "name": "repo:tui", "description": "x/tui"}]},
+        "projectsV2": {"nodes": []},
+    });
+    for (repo, refused) in [
+        ("o/lib", "project \"lib\" is already registered for o/lib"),
+        ("o/tui", "project \"tui\" is already registered for x/tui"),
+    ] {
+        let run = scratch([
+            route(
+                "labels(first: 100, query",
+                json!({"data": {"repository": repository}}).to_string(),
+            ),
+            route("r0: repository", r#"{"data":{}}"#),
+        ]);
+        let error = run
+            .client
+            .move_project("go-tui", &Repo::parse(repo).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), refused);
+        assert_eq!(run.github.count(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_case_change_renames_no_label_onto_another() {
+    let mut routes = metadata();
+    routes.extend([
+        route(
+            READ_MOVE,
+            r#"{"data":{"code":{"description":"","url":"https://github.com/o/Go-Tui"}}}"#,
+        ),
+        route(GET_SLOT, "{}").status(404),
+        route("label0: updateLabel", r#"{"data":{}}"#),
+    ]);
+    let run = scratch(routes);
+    run.client
+        .move_project("go-tui", &Repo::parse("o/Go-Tui").unwrap())
+        .await
+        .unwrap();
+    let requests = run.github.requests();
+    let read = requests
+        .iter()
+        .find(|r| r.description.contains(READ_MOVE))
+        .unwrap();
+    // No label changes its name, so none is looked up.
+    assert!(!read.description.contains("label("));
+    let moved = sent(&requests, MOVE)[0];
+    assert_eq!(
+        (&moved["name0"], &moved["registration0"]),
+        (&json!("repo:Go-Tui"), &json!("o/Go-Tui"))
+    );
+}
