@@ -4,13 +4,13 @@ description: "Use when managing tickets or projects with the issue-tracker CLI."
 author: alexgorbatchev
 metadata:
   created_on: 2026-11-01 10:52
-  last_modified: 2026-12-14 12:00
+  last_modified: 2026-12-16 05:38
   status: current
 ---
 
 ## Execution rules
 
-Set `AGENT=1` on every invocation, or export it for the session. Read exit status as well as stdout: failures exit nonzero and print `ERR:` to stderr. Successful writes print `OK:` result lines; commands may print several results or additional content. Read each command's reference for its output contract. Values `1`, `true`, and `yes` enable agent output, with case and surrounding whitespace ignored.
+Set `AGENT=1` on every invocation, or export it for the session. Values `1`, `true`, and `yes` enable agent output, ignoring case and surrounding whitespace. Failures exit nonzero and print `ERR:` to stderr; successful writes print one or more `OK:` lines. Each command's output contract is in its reference.
 
 Tickets live in a private tracker repository; code and pull requests stay in their project repositories. Inside a registered checkout, the CLI selects its project; use `--project` to override it. Read [projects](references/projects.md) for components, ambiguous routing, or an unregistered repository; follow its registration workflow before creating a ticket for that project.
 
@@ -33,7 +33,7 @@ Use the existing ticket for work it covers. Create one when the user requests a 
 7. After required work and cleanup finish, run `issue-tracker issue close <number> --pr <pull-request>` for merged PR work, or `issue-tracker issue close <number> --reason completed` for verified direct integration after recording the landed commits. Reconcile related task state under the lifecycle reference, then select the next eligible ticket only when queue execution is authorized.
 8. Before stopping unfinished work, preserve a durable checkpoint and any blocker under the lifecycle and handoff references, then run `issue-tracker issue release <number>` when handing it back. Release returns the ticket to Todo, so record blockers before releasing. Verify writes and partial-success errors before retrying.
 
-For public projects and projects with unknown visibility, keep ticket text, attachments, and tracker identity out of commits, pull requests, and branch names. Use the bare ticket number in branch names; keep ticket numbers out of commit messages and PR text. Read the CLI's `WARN:` line for the project privacy reminder; the branch-number rule above supersedes older CLI warnings that prohibit numbers in branch names.
+For public projects and projects with unknown visibility, keep ticket text, attachments, and tracker identity out of commits, pull requests, and branch names. Use the bare ticket number in branch names; keep ticket numbers out of commit messages and PR text. The CLI repeats this reminder on a `WARN:` line.
 
 Visibility is `private`, `public`, or `unknown`. A missing or access-denied repository, including one blocked by organization SAML enforcement, has `unknown` visibility. Its warning explains that the repository is missing or inaccessible and applies public-project privacy guidance until privacy is confirmed. Other repositories' visibility results remain usable, so an unrelated denial leaves accessible project operations available. Errors reading tracker metadata, accessing the requested repository or board, authenticating, or handling rate limits still fail the operation.
 
@@ -52,4 +52,7 @@ Read the applicable reference before using options or behavior beyond the common
 
 ## Contributing fixes
 
-For authorized upstream contributions, use `https://github.com/alexgorbatchev/issue-tracker-cli` and check for duplicates and redact caller data and secrets before publishing. Apply **When to use a ticket** to any issue you file, then continue the user's task.
+When you verify a bug in this tool or a mismatch between this skill and the tool, fix it in
+<https://github.com/alexgorbatchev/issue-tracker-cli> with a regression test that fails without the fix, and open a
+pull request. Use a minimal sanitized reproduction; keep raw logs, transcripts, credentials, private
+endpoints and caller data out of the pull request.
