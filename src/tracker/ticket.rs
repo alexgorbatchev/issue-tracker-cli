@@ -17,6 +17,7 @@ use chrono::{DateTime, Days, FixedOffset, Local, TimeDelta};
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -510,6 +511,18 @@ pub struct CreateOptions {
 }
 
 impl CreateOptions {
+    fn reservation(&self) -> String {
+        let kind = if self.label_ids.is_empty() {
+            "issue"
+        } else {
+            "epic"
+        };
+        Sha256::digest(encode(&json!([self.project, kind, self.title.trim()])))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     fn text(&self) -> String {
         let Some(from) = self.discovered_from else {
             return self.body.clone();
@@ -530,17 +543,23 @@ struct CreatedTicket {
     number: i64,
 }
 
-/// A ticket that could not be finished. The ticket is set once it exists, so the
-/// caller can name it instead of creating it again.
+impl CreatedTicket {
+    fn confirmed(&self) -> bool {
+        self.number > 0 && !self.id.is_empty() && !self.url.is_empty()
+    }
+}
+
+/// A ticket that could not be finished. Keep the handoff slot if GitHub may have
+/// received the create, even if it never returned the ticket number.
 pub(super) struct Unfinished {
-    pub ticket: Option<Box<Ticket>>,
+    pub may_exist: bool,
     pub error: Error,
 }
 
 impl From<Error> for Unfinished {
     fn from(error: Error) -> Self {
         Self {
-            ticket: None,
+            may_exist: false,
             error,
         }
     }
@@ -1072,13 +1091,17 @@ impl Client {
     /// Create a ticket on its project board with status Todo. A failure after creation
     /// names the ticket so the caller can finish it instead of duplicating it.
     pub async fn create_ticket(&self, options: &CreateOptions) -> Result<Ticket> {
-        self.try_create(options)
+        self.try_create(options, true)
             .await
             .map_err(|unfinished| unfinished.error)
     }
 
-    pub(super) async fn try_create(&self, options: &CreateOptions) -> Result<Ticket, Unfinished> {
-        let body = options.text();
+    pub(super) async fn try_create(
+        &self,
+        options: &CreateOptions,
+        reserve: bool,
+    ) -> Result<Ticket, Unfinished> {
+        let mut body = options.text();
         check_files(&options.attachments)?;
         check_plain_labels(&options.labels)?;
         check_body_length(&body)?;
@@ -1105,15 +1128,82 @@ impl Client {
             .iter()
             .map(|(number, relative)| (*number, relative.id.clone()))
             .collect();
-        let (project, created) = self
-            .with_fresh_ids(async |meta| {
-                let project = self.require_board(meta.known_project(&options.project)?.clone())?;
-                let created = self
-                    .insert_ticket(meta, &project, options, &body, &ids)
-                    .await?;
-                Ok((project, created))
-            })
-            .await?;
+        let project = self.lookup_board(&options.project).await?;
+        let reservation = if reserve {
+            let key = options.reservation();
+            let marker = format!("<!-- issue-tracker:create:{key} -->");
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            body.push_str(&marker);
+            check_body_length(&body)?;
+            // The reservation is shared across machines and outlives the command.
+            // Never release it on an ambiguous response or a failed lookup.
+            if let Err(error) = self.create_ref(&format!("ticket-creates/{key}")).await? {
+                if !error.is_claim_conflict() {
+                    return Err(error.at("reserving ticket creation").into());
+                }
+                return Err(match self.find_created_ticket(&project, &options.title, &marker).await? {
+                    Some(created) => Error::message(format!(
+                        "ticket #{} already exists: inspect it and finish any missing setup instead of creating it again ({})",
+                        created.number, created.url
+                    )),
+                    None => Error::message(format!("ticket creation is already reserved (ticket-creates/{key}) but no matching ticket is visible in the project's latest 100 tickets; no new ticket was submitted")),
+                }.into());
+            }
+            Some((key, marker))
+        } else {
+            None
+        };
+        let meta = self.metadata().await?;
+        let project = self.require_board(meta.known_project(&project.name)?.clone())?;
+        let created = match self
+            .insert_ticket(&meta, &project, options, &body, &ids)
+            .await
+        {
+            Ok(created) => created,
+            Err(error) => {
+                // Authentication, permission and rate-limit rejections happen before
+                // the mutation executes. Other failures don't prove that it didn't.
+                if error
+                    .http()
+                    .is_some_and(|http| matches!(http.status, 401 | 403 | 429))
+                {
+                    let release = if let Some((key, _)) = &reservation {
+                        self.rest(
+                            Method::DELETE,
+                            &format!("{}/ticket-creates/{key}", self.refs_path()),
+                            None,
+                        )
+                        .await
+                        .map(drop)
+                        .at("releasing rejected ticket creation")
+                    } else {
+                        Ok(())
+                    };
+                    return Err(error.and(release).into());
+                }
+                let Some((key, marker)) = reservation else {
+                    return Err(Unfinished {
+                        may_exist: true,
+                        error,
+                    });
+                };
+                let unconfirmed = || {
+                    format!(
+                        "ticket creation was not confirmed; retry the same title to check reservation ticket-creates/{key} without creating another ticket"
+                    )
+                };
+                match self
+                    .find_created_ticket(&project, &options.title, &marker)
+                    .await
+                {
+                    Ok(Some(created)) => created,
+                    Ok(None) => return Err(error.at(unconfirmed()).into()),
+                    Err(read) => return Err(error.and(Err(read)).at(unconfirmed()).into()),
+                }
+            }
+        };
         let ticket = Ticket {
             id: created.id.clone(),
             number: created.number,
@@ -1125,7 +1215,7 @@ impl Client {
             ..Ticket::default()
         };
         let unfinished = |step: &str, error: Error| Unfinished {
-            ticket: Some(Box::new(ticket.clone())),
+            may_exist: true,
             error: error.at(format!(
                 "ticket #{} was created but {step} failed",
                 ticket.number
@@ -1138,6 +1228,59 @@ impl Client {
             .await
             .map_err(|error| unfinished("attaching", error))?;
         Ok(ticket)
+    }
+
+    async fn find_created_ticket(
+        &self,
+        project: &Project,
+        title: &str,
+        marker: &str,
+    ) -> Result<Option<CreatedTicket>> {
+        #[derive(Deserialize)]
+        struct Candidate {
+            #[serde(flatten)]
+            issue: CreatedTicket,
+            title: String,
+            state: String,
+            body: String,
+        }
+        let query = "query($owner: String!, $name: String!, $label: String!) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 100, labels: [$label], orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { id number url title state body }
+    }
+  }
+}";
+        let mut data: Value = self
+            .query(query, self.variables(json!({ "label": project.label() })))
+            .await
+            .ok()
+            .at("checking whether the ticket was created")?;
+        let nodes = data
+            .pointer_mut("/repository/issues/nodes")
+            .ok_or("GitHub returned no recent ticket list")?;
+        let candidates: Vec<Candidate> = serde_json::from_value(nodes.take())
+            .map_err(|error| Error::message(format!("reading recent tickets: {error}")))?;
+        let mut matches = candidates.into_iter().filter(|candidate| {
+            candidate.issue.confirmed()
+                && candidate.title.trim() == title.trim()
+                && candidate.body.lines().any(|line| line == marker)
+        });
+        let found = matches.next();
+        if matches.next().is_some() {
+            return Err(Error::message(
+                "multiple tickets match this creation; inspect them before continuing",
+            ));
+        }
+        if let Some(candidate) = &found
+            && candidate.state != STATE_OPEN
+        {
+            return Err(Error::message(format!(
+                "ticket #{} already exists and is not open; inspect it before continuing ({})",
+                candidate.issue.number, candidate.issue.url
+            )));
+        }
+        Ok(found.map(|candidate| candidate.issue))
     }
 
     async fn insert_ticket(
@@ -1172,12 +1315,19 @@ impl Client {
         let mutation = "mutation($input: CreateIssueInput!) {
   createIssue(input: $input) { issue { id number url } }
 }";
-        let response: Response = self
-            .query(mutation, json!({ "input": input }))
-            .await
-            .ok()
-            .at("creating ticket")?;
-        Ok(response.create_issue.issue)
+        let response = self
+            .query::<Response>(mutation, json!({ "input": input }))
+            .await;
+        let issue = response.data.create_issue.issue;
+        if issue.confirmed() {
+            return Ok(issue);
+        }
+        Err(response
+            .error
+            .unwrap_or_else(|| {
+                Error::message("GitHub returned no valid issue in the create response")
+            })
+            .at("creating ticket"))
     }
 
     async fn link_created(

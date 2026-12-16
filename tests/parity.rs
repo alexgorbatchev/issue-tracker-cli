@@ -115,7 +115,7 @@ fn setup(input: &Value) -> (Setup, Vec<Route>) {
         items.map(|item| text(item).unwrap()).collect()
     };
     let routes = input["routes"].as_array().into_iter().flatten();
-    let routes = routes
+    let mut routes: Vec<_> = routes
         .map(|route| Route {
             matches: text(&route["Match"]).unwrap_or_default(),
             status: route["Status"]
@@ -145,6 +145,20 @@ fn setup(input: &Value) -> (Setup, Vec<Route>) {
         git_config: list(&input["git"]["config"]),
         gh: text(&input["gh"]),
     };
+    // The Go recordings predate ticket reservations. Handoffs already have a slot.
+    if matches!(&setup.args[..], [kind, action, ..] if (kind == "issue" || kind == "epic") && action == "create")
+    {
+        routes.push(Route::new(
+            "POST api.github.com/repos/o/tracker/git/refs",
+            201,
+            "{}",
+        ));
+        routes.push(Route::new(
+            "issues(first: 100, labels: [$label]",
+            200,
+            r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#,
+        ));
+    }
     (setup, routes)
 }
 

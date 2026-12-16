@@ -4,7 +4,7 @@ description: "Use when managing tickets or projects with the issue-tracker CLI."
 author: alexgorbatchev
 metadata:
   created_on: 2026-11-01 10:52
-  last_modified: 2026-12-16 05:38
+  last_modified: 2026-12-16 18:42
   status: current
 ---
 
@@ -17,6 +17,8 @@ Tickets live in a private tracker repository; code and pull requests stay in the
 ## When to use a ticket
 
 Use the existing ticket for work it covers. Create one when the user requests a ticket, the project explicitly requires one, or the work needs shared tracking for a backlog, queue, or transfer of ownership. Apply the same rule to discoveries and blocked work.
+
+After an uncertain create, check open and closed tickets for the same finding. Keep the project, kind and title unchanged when checking a reservation. See [error recovery](references/errors.md) before retrying.
 
 - Handle routine direct requests in the session, including lookups, reviews, cleanup, and small code, configuration, documentation, or instruction changes. Record results in the session and keep a durable local checkpoint when the work needs to be resumable. Follow the project's normal verification and delivery rules.
 - When transferring ownership of tracked work, name the ticket in the handoff. The next owner claims it, records progress, partial results, and their locations (worktree, branch, local commits, artifacts), and closes or releases it.

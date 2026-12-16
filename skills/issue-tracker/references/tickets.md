@@ -61,6 +61,8 @@ Reads up to 50 tickets in one request, in the order given; a repeated number is 
 
 Creates a ticket on its project's board with status Todo. If a later step fails, the error names the created ticket, so finish that ticket instead of creating another.
 
+Issue and epic creation reserve a Git ref under `refs/ticket-creates/` for each project, kind and trimmed title, even after closure. Give a distinct finding its own descriptive title. The hidden marker and separator count toward the body limit. Retain the marker when editing so a retry can identify the ticket.
+
 - `--title` string: ticket title. Required.
 - `--body` string: ticket text.
 - `--body-file` string: file holding the text; `-` reads standard input. Bodies hold at most 65,536 characters.

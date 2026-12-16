@@ -162,20 +162,23 @@ impl Client {
             .await?;
         self.create_slot(&project).await?;
         let created = self
-            .try_create(&CreateOptions {
-                project: project.name.clone(),
-                title: options.title,
-                body,
-                label_ids: vec![label],
-                ..CreateOptions::default()
-            })
+            .try_create(
+                &CreateOptions {
+                    project: project.name.clone(),
+                    title: options.title,
+                    body,
+                    label_ids: vec![label],
+                    ..CreateOptions::default()
+                },
+                false,
+            )
             .await;
         match created {
             Ok(ticket) => {
                 handoff.ticket = ticket;
                 Ok(handoff)
             }
-            Err(unfinished) if unfinished.ticket.is_some() => Err(unfinished.error),
+            Err(unfinished) if unfinished.may_exist => Err(unfinished.error),
             Err(unfinished) => Err(unfinished.error.and(self.delete_slot(&project).await)),
         }
     }
