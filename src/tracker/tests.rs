@@ -301,6 +301,145 @@ async fn a_second_with_too_many_tickets_is_refused() {
 }
 
 #[tokio::test]
+async fn an_unconfirmed_create_is_reconciled_without_submitting_again() {
+    let ref_post = "POST api.github.com/repos/o/tracker/git/refs";
+    let issue_create = "createIssue(input";
+    let issue_read = "issues(first: 100, labels: [$label]";
+    let empty = r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#;
+    let options = CreateOptions {
+        project: "go-tui".into(),
+        title: "Crash on startup".into(),
+        body: "The scanner crashes".into(),
+        ..CreateOptions::default()
+    };
+    let run = scratch(metadata().into_iter().chain([
+        route(ref_post, "{}").status(201),
+        route(issue_create, r#"{"data":{"createIssue":{"issue":null}}}"#),
+        route(issue_read, empty),
+    ]));
+    let error = run
+        .client
+        .create_ticket(&options)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("ticket creation was not confirmed"),
+        "{error}"
+    );
+    assert!(!error.contains("#0"), "{error}");
+    let requests = run.github.requests();
+    assert_eq!(requests.len(), 5);
+    let body = requests[3].variables["input"]["body"].as_str().unwrap();
+    assert!(body.starts_with("The scanner crashes\n\n"));
+    let ref_body = &requests[2].body;
+    let reference: Value = serde_json::from_str(ref_body).unwrap();
+    let key = reference["ref"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("refs/ticket-creates/")
+        .unwrap();
+    assert!(body.ends_with(&format!("<!-- issue-tracker:create:{key} -->")));
+
+    let visible = json!({"data": {"repository": {"issues": {"nodes": [
+        {"id": "OTHER", "number": 51, "url": "https://t/51", "title": options.title, "state": "OPEN", "body": "The scanner crashes"},
+        {"id": "I52", "number": 52, "url": "https://t/52", "title": "Other finding", "state": "OPEN", "body": body},
+        {"id": "I50", "number": 50, "url": "https://t/50", "title": options.title, "state": "OPEN", "body": body}
+    ]}}}})
+    .to_string();
+    for response in [
+        route(issue_create, "{}").status(502),
+        route(
+            issue_create,
+            r#"{"data":{"createIssue":{"issue":{"number":0,"id":"I0","url":"https://t/0"}}}}"#,
+        ),
+        route(
+            issue_create,
+            r#"{"data":null,"errors":[{"type":"NOT_FOUND","message":"gone"}]}"#,
+        ),
+    ] {
+        let recovered = scratch(metadata().into_iter().chain([
+            route(ref_post, "{}").status(201),
+            response,
+            route(issue_read, visible.clone()),
+            route(
+                "addProjectV2ItemById",
+                r#"{"data":{"addProjectV2ItemById":{"item":{"id":"B50"}}}}"#,
+            ),
+            route("updateProjectV2ItemFieldValue", r#"{"data":{}}"#),
+        ]));
+        let ticket = recovered.client.create_ticket(&options).await.unwrap();
+        assert_eq!(ticket.number, 50);
+        let requests = recovered.github.requests();
+        assert_eq!(requests.len(), 7);
+        assert_eq!(requests[5].variables["content"], "I50");
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.description.contains(issue_create))
+                .count(),
+            1
+        );
+    }
+
+    let rejected = scratch(
+        metadata().into_iter().chain([
+            route(ref_post, "{}").status(201),
+            route(issue_create, "{}").status(401),
+            route(
+                "DELETE api.github.com/repos/o/tracker/git/refs/ticket-creates/",
+                "",
+            )
+            .status(204),
+        ]),
+    );
+    let error = rejected
+        .client
+        .create_ticket(&options)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("HTTP 401"), "{error}");
+    assert_eq!(rejected.github.count(), 5);
+    assert!(rejected.github.requests()[4].description.ends_with(key));
+
+    let retry = scratch(metadata().into_iter().chain([
+        route(ref_post, r#"{"message":"Reference already exists"}"#).status(422),
+        route(issue_read, empty).once(),
+        route(issue_read, "{}").status(500).once(),
+        route(issue_read, visible.replace("Other finding", &options.title)).once(),
+        route(issue_read, visible.replace("OPEN", "CLOSED")).once(),
+        route(issue_read, visible),
+    ]));
+    let retry_options = CreateOptions {
+        title: "  Crash on startup ".into(),
+        body: "More details".into(),
+        ..options
+    };
+    for expected in [
+        "no matching ticket is visible",
+        "checking whether the ticket was created",
+        "multiple tickets match",
+        "ticket #50 already exists and is not open",
+        "ticket #50 already exists",
+    ] {
+        let error = retry
+            .client
+            .create_ticket(&retry_options)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    let requests = retry.github.requests();
+    assert_eq!(requests.len(), 12);
+    for pair in requests[2..].as_chunks::<2>().0 {
+        assert_eq!(pair[0].body, *ref_body);
+        assert!(pair[1].description.contains(issue_read));
+    }
+}
+
+#[tokio::test]
 async fn long_text_is_refused_before_any_request() {
     let long = "é".repeat(65537);
     let refused =

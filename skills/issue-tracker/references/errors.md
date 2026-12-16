@@ -1,5 +1,7 @@
 # Error recovery
 
+- `ticket creation was not confirmed` or `ticket creation is already reserved`: check open and closed tickets in the project. A retry with the same project, kind and trimmed title checks the reservation and looks for the marker in the 100 newest project tickets. An empty result, missing marker or failed read leaves the reservation in place. Before removing a reservation manually, the tracker owner must establish that no create is still running and no ticket was created. For older clients without reservations, verify the result before issuing any create.
+- `ticket #<number> already exists`: inspect the ticket, confirm it covers the finding, and finish missing setup there. Multiple matches need manual reconciliation.
 - `pull request <repo>#<number> head <sha> is not on <branch>: refusing to close`: the code did not land. Land it, or close with `--reason` if the work is abandoned.
 - `pull request <repo>#<number> is still open: refusing to close`: land it and use `--pr`.
 - `pull request <repo>#<number> is merged: use --pr`: GitHub reports the merge, so `--landed-pr` is not needed.
