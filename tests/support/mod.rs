@@ -108,7 +108,10 @@ fn identity() -> &'static Identity {
             .unwrap()
             .signed_by(&key, &issuer)
             .unwrap();
-        let config = rustls::ServerConfig::builder()
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(
                 vec![leaf.der().clone()],
