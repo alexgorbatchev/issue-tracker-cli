@@ -75,7 +75,7 @@ Tests assert these budgets with a recording fake, so a change that adds a reques
 | `issue list` with `--status`, `--label`, `--priority`, `--ready`, or `--stale` | 1 per 100 tickets | Reads every page, whatever `--limit` says, because GitHub cannot count these filters and the total has to be counted here. `--ready` sorts every match by priority before applying the limit, at no extra request |
 | `issue list --unrouted` | 1 per 100 open tickets with no routing label | One search excluding every registered routing label, read to the end whatever `--limit` says. Tickets routed by their board are dropped locally; an unregistered board adds the metadata refresh above |
 | `issue list --search` | 1 per 100 matches | One search query. GitHub ends a query at 1,000 results, so each further 1,000 starts a new query from the last creation time |
-| `issue inspect <number...>` | 1 | One query for up to 50 tickets, with one aliased `issue` field each, plus one per extra 100 comments on a ticket. A dry run cost 1 point for one ticket, 2 for 20, and 5 for 50 |
+| `issue inspect <number...>` | 1 | One query for up to 50 tickets, with one aliased `issue` field each. Add one per extra 100 comments on a ticket. Each extra query reads up to 100 more labels, dependencies and dependents together for one ticket |
 | `issue create` | 4 | Reserve a Git ref, create with routing label, add to the board, set Todo. A reservation conflict or uncertain create adds one live read instead of replaying the mutation. HTTP 401, 403 or 429 on create adds one attempt to release the reservation. Add 1 when relating tickets, 1 for `--label`, and 1 to 3 when GitHub has already added the item, which its sub-issue workflow can do. Passing the board to `createIssue` would save a request but makes that collision routine |
 | `issue claim <number>` | 3 | Read the ticket, create the claim ref, set Doing |
 | `handoff create` | 6 | Compare the commit with the branch in the project's repository (REST), read the `handoff` label's ID, create the slot ref, then create the ticket with its routing and `handoff` labels, add it to the board, and set Todo. Add 1 the first time, to create the label. A refused handoff costs 1 to 4 and writes nothing; a ticket that cannot be created adds 1 to free the slot again |
@@ -99,7 +99,7 @@ Tests assert these budgets with a recording fake, so a change that adds a reques
 | `epic create` | 5 | Read the `epic` label (creating it adds 1), then as `issue create`. The labels, parents, and IDs of `--add` and `--blocked-by` tickets come from one read, and their links join the Todo write |
 | `epic add`, `epic rm` | 2 | Read the epic and the tickets with their labels and parents, then one write. `epic add` writes nothing when every ticket is already in the epic |
 | `epic list` | 1 per 100 tickets | Reads every page, because GitHub's label filter cannot require the epic label and a project's label together |
-| `epic inspect <epic>` | 1 | One query with the epic's tickets, their labels, and their board items. Add 1 per further 100 comments on the epic |
+| `epic inspect <epic>` | 1 | One query with the epic's tickets, their labels, and their board items. The epic uses the same additional pages as `issue inspect` |
 | `epic close <epic>` | 2 | Read the epic, then one write. Add 1 when a claim exists |
 | `epic close-eligible` | 1 per 100 tickets | Reads every page, then 2 for each epic closed. `--dry-run` writes nothing |
 | `epic promote <ticket>` | 2 | Read the ticket with its sub-issues' labels, then one REST label write |
