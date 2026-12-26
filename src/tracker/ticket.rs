@@ -6,7 +6,7 @@ use super::{
     epic::{LABEL_EPIC, Relative},
     equal_fold,
     handoff::LABEL_HANDOFF,
-    metadata::{COMPONENT_FIELD, LABEL_PREFIX, Metadata, Nodes},
+    metadata::{COMPONENT_FIELD, LABEL_PREFIX, Metadata, Nodes, PageInfo},
 };
 use crate::{
     error::{At, Error, Result},
@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-const NESTED_LIMIT: usize = 20;
+const RELATION_LIMIT: usize = 100;
 const COMMENTS_LIMIT: usize = 100;
 /// The largest page GitHub serves. A shorter page could hide the blocked label or a
 /// routing label, and each ticket holds only a few labels.
@@ -61,10 +61,10 @@ pub static BOARD_TICKET_FIELDS: LazyLock<String> = LazyLock::new(|| {
 pub static TICKET_FIELDS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{}
-  blockedBy(first: {NESTED_LIMIT}) {{ nodes {{ number state }} }}
+  issueDependenciesSummary {{ blockedBy }}
   parent {{
-    number state blockedBy(first: {NESTED_LIMIT}) {{ nodes {{ state }} }} labels(first: {LABELS_LIMIT}) {{ nodes {{ name }} }}
-    parent {{ number state blockedBy(first: {NESTED_LIMIT}) {{ nodes {{ state }} }} }}
+    number state issueDependenciesSummary {{ blockedBy }} labels(first: {LABELS_LIMIT}) {{ nodes {{ name }} }}
+    parent {{ number state issueDependenciesSummary {{ blockedBy }} }}
   }}
   subIssueStates: subIssues(first: {SUB_ISSUES_LIMIT}) {{ nodes {{ state }} }}",
         *BOARD_TICKET_FIELDS
@@ -75,8 +75,10 @@ pub static DETAIL_FIELDS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{}
       body
-      blocking(first: {NESTED_LIMIT}) {{ nodes {{ number state }} }}
-      subIssues(first: {COMMENTS_LIMIT}) {{ nodes {{ number title state }} }}
+      blockedBy(first: {RELATION_LIMIT}) {{ nodes {{ number state }} pageInfo {{ hasNextPage endCursor }} }}
+      blocking(first: {RELATION_LIMIT}) {{ nodes {{ number state }} pageInfo {{ hasNextPage endCursor }} }}
+      labels(first: {LABELS_LIMIT}) {{ pageInfo {{ hasNextPage endCursor }} }}
+      subIssues(first: {SUB_ISSUES_LIMIT}) {{ nodes {{ number title state }} }}
       comments(first: {COMMENTS_LIMIT}) {{ nodes {{ id author {{ login }} createdAt body }} pageInfo {{ hasNextPage endCursor }} }}",
         *TICKET_FIELDS
     )
@@ -106,6 +108,8 @@ struct IssueRef {
 #[serde(default)]
 pub struct LabelNames {
     nodes: Vec<Name>,
+    #[serde(rename = "pageInfo")]
+    page_info: PageInfo,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -122,17 +126,24 @@ impl LabelNames {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+struct DependencySummary {
+    /// GitHub counts open dependencies here, including those past the first page.
+    blocked_by: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct AncestorNode {
     number: i64,
     state: String,
-    blocked_by: Nodes<IssueRef>,
+    issue_dependencies_summary: DependencySummary,
     labels: LabelNames,
     parent: Option<Box<AncestorNode>>,
 }
 
 impl AncestorNode {
     fn blocked(&self) -> bool {
-        self.state == STATE_OPEN && !open_numbers(&self.blocked_by.nodes).is_empty()
+        self.state == STATE_OPEN && self.issue_dependencies_summary.blocked_by > 0
     }
 }
 
@@ -163,6 +174,7 @@ pub struct TicketNode {
     pub created_at: Option<Time>,
     updated_at: Option<Time>,
     pub labels: LabelNames,
+    issue_dependencies_summary: DependencySummary,
     blocked_by: Nodes<IssueRef>,
     parent: Option<AncestorNode>,
     /// Counts states itself because `subIssuesSummary` leaves tickets closed as not
@@ -186,6 +198,7 @@ pub struct Ticket {
     pub parent: Option<i64>,
     pub parent_epic: bool,
     pub blockers: Vec<i64>,
+    pub(super) has_blockers: bool,
     pub parent_blocked: bool,
     pub sub_issues: usize,
     pub open_sub_issues: usize,
@@ -224,6 +237,7 @@ impl TicketNode {
             url: self.url.clone(),
             created: self.created_at,
             blockers: open_numbers(&self.blocked_by.nodes),
+            has_blockers: self.issue_dependencies_summary.blocked_by > 0,
             activity: self.updated_at,
             sub_issues: self.sub_issue_states.nodes.len(),
             open_sub_issues: open_numbers(&self.sub_issue_states.nodes).len(),
@@ -305,7 +319,7 @@ impl Ticket {
     pub fn is_ready(&self) -> bool {
         self.project.is_some()
             && self.state == STATE_OPEN
-            && self.blockers.is_empty()
+            && !self.has_blockers
             && !self.parent_blocked
             && self.open_sub_issues == 0
             && self.status != STATUS_DOING
@@ -344,7 +358,7 @@ impl Ticket {
             && self.sub_issues > 0
             && self.open_sub_issues == 0
             && self.status != STATUS_DOING
-            && self.blockers.is_empty()
+            && !self.has_blockers
             && !self.is_labelled(LABEL_BLOCKED)
     }
 
@@ -450,13 +464,46 @@ pub struct DetailNode {
     comments: Nodes<CommentNode>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelationPage {
+    blocked_by: Option<Nodes<IssueRef>>,
+    blocking: Option<Nodes<IssueRef>>,
+    labels: Option<LabelNames>,
+}
+
+fn next_relation_page(
+    number: i64,
+    field: &str,
+    current: &PageInfo,
+    seen: &mut HashSet<String>,
+) -> Result<Option<String>> {
+    if !current.has_next_page {
+        return Ok(None);
+    }
+    let cursor = &current.end_cursor;
+    if cursor.is_empty() || !seen.insert(format!("{field}:{cursor}")) {
+        return Err(Error::message(format!(
+            "reading {field} on ticket #{number}: missing or repeated page cursor"
+        )));
+    }
+    let (limit, selection) = if field == "labels" {
+        (LABELS_LIMIT, "name")
+    } else {
+        (RELATION_LIMIT, "number state")
+    };
+    Ok(Some(format!(
+        "{field}(first: {limit}, after: {}) {{ nodes {{ {selection} }} pageInfo {{ hasNextPage endCursor }} }}",
+        quote(cursor)
+    )))
+}
+
 pub static ATTACHMENT_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"https://github\.com/user-attachments/(?:assets|files)/[A-Za-z0-9._~%/-]+")
         .expect("the pattern is valid")
 });
 
-/// The most tickets one inspect reads. GitHub charges 2 points for 20 of them and 5
-/// points for 50.
+/// The most tickets one inspect reads together on the first page.
 pub const MAX_INSPECT: usize = 50;
 
 pub fn unique_numbers(numbers: impl IntoIterator<Item = i64>) -> Vec<i64> {
@@ -889,8 +936,8 @@ impl Client {
         Ok(details.remove(0))
     }
 
-    /// Read tickets in the order given, each repeated number once, in one request plus
-    /// one per further 100 comments on a ticket.
+    /// Read tickets in the order given, each repeated number once. Batch the first
+    /// page, then finish each ticket's comments, labels and relationships.
     pub async fn inspect_tickets(&self, numbers: &[i64]) -> Result<Vec<TicketDetail>> {
         let numbers = unique_numbers(numbers.iter().copied());
         if numbers.len() > MAX_INSPECT {
@@ -910,8 +957,7 @@ impl Client {
         Ok(details)
     }
 
-    /// Read up to [`MAX_INSPECT`] tickets in one request, in order, and report the
-    /// numbers GitHub has no ticket for instead of failing on them.
+    /// Batch the first page of up to [`MAX_INSPECT`] tickets and report missing numbers.
     pub(super) async fn read_details(
         &self,
         numbers: &[i64],
@@ -958,7 +1004,48 @@ impl Client {
         Ok((details, missing))
     }
 
-    pub(super) async fn detail(&self, number: i64, issue: DetailNode) -> Result<TicketDetail> {
+    /// Ask for the unfinished connections together. Do not silently truncate a
+    /// ticket when GitHub omits a requested connection or returns a stale cursor.
+    async fn complete_relations(&self, number: i64, issue: &mut DetailNode) -> Result<()> {
+        let mut seen = HashSet::new();
+        loop {
+            let mut fields = Vec::new();
+            for (name, info) in [
+                ("blockedBy", &issue.ticket.blocked_by.page_info),
+                ("blocking", &issue.blocking.page_info),
+                ("labels", &issue.ticket.labels.page_info),
+            ] {
+                if let Some(field) = next_relation_page(number, name, info, &mut seen)? {
+                    fields.push(field);
+                }
+            }
+            if fields.is_empty() {
+                return Ok(());
+            }
+            let page: RelationPage = self.read_issue(number, &fields.join(" ")).await?;
+            let missing =
+                |name| Error::message(format!("reading {name} on ticket #{number}: missing page"));
+            for (name, connection, next) in [
+                ("blockedBy", &mut issue.ticket.blocked_by, page.blocked_by),
+                ("blocking", &mut issue.blocking, page.blocking),
+            ] {
+                if connection.page_info.has_next_page {
+                    let next = next.ok_or_else(|| missing(name))?;
+                    connection.nodes.extend(next.nodes);
+                    connection.page_info = next.page_info;
+                }
+            }
+            let labels = &mut issue.ticket.labels;
+            if labels.page_info.has_next_page {
+                let next = page.labels.ok_or_else(|| missing("labels"))?;
+                labels.nodes.extend(next.nodes);
+                labels.page_info = next.page_info;
+            }
+        }
+    }
+
+    pub(super) async fn detail(&self, number: i64, mut issue: DetailNode) -> Result<TicketDetail> {
+        self.complete_relations(number, &mut issue).await?;
         let ticket = self
             .routed(issue.ticket.ticket())
             .await

@@ -9,6 +9,138 @@ use crate::{
 use serde_json::json;
 use std::time::Duration;
 
+#[tokio::test]
+async fn inspection_reads_every_page_of_open_relationships_in_both_directions() {
+    let nodes: Vec<_> = (11..=110)
+        .map(|number| json!({"number": number, "state": "OPEN"}))
+        .collect();
+    let first = json!({"data":{"repository":{"isPrivate":true,
+        "n1":{"number":1,
+            "labels":{"nodes":[{"name":"first"}],"pageInfo":{"hasNextPage":true,"endCursor":"more labels"}},
+            "blockedBy":{"nodes":nodes,"pageInfo":{"hasNextPage":true,"endCursor":"dependencies"}},
+            "blocking":{"nodes":nodes,"pageInfo":{"hasNextPage":true,"endCursor":"dependents"}}
+        },
+        "n2":{"number":2,"blocking":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}
+    }}});
+    let next = json!({"data":{"repository":{"isPrivate":true,"issue":{
+        "labels":{"nodes":[{"name":"repo:go-tui"},{"name":"last"}]},
+        "blockedBy":{"nodes":[{"number":111,"state":"CLOSED"},{"number":112,"state":"OPEN"}]},
+        "blocking":{"nodes":[{"number":113,"state":"OPEN"}],
+            "pageInfo":{"hasNextPage":true,"endCursor":"next"}}
+    }}}});
+    let last = json!({"data":{"repository":{"isPrivate":true,"issue":{
+        "blocking":{"nodes":[{"number":114,"state":"CLOSED"},{"number":115,"state":"OPEN"}]}
+    }}}});
+    let run = scratch(metadata().into_iter().chain([
+        route("n2: issue", first.to_string()),
+        route("dependencies", next.to_string()),
+        route("next", last.to_string()),
+    ]));
+    run.client.metadata().await.unwrap();
+    let warm = run.github.count();
+    let details = run.client.inspect_tickets(&[2, 1, 2]).await.unwrap();
+    assert_eq!(details.len(), 2);
+    assert_eq!(details[0].ticket.number, 2);
+    assert!(details[0].blocking.is_empty());
+    assert_eq!(details[1].ticket.project.as_deref(), Some("go-tui"));
+    assert_eq!(details[1].ticket.labels, ["first", "last"]);
+    let first_page = 11..=110;
+    assert_eq!(
+        details[1].ticket.blockers,
+        first_page.clone().chain([112]).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        details[1].blocking,
+        first_page.chain([113, 115]).collect::<Vec<_>>()
+    );
+    let requests = &run.github.requests()[warm..];
+    assert_eq!(requests.len(), 3);
+    for field in ["blockedBy", "blocking"] {
+        assert!(
+            requests[0]
+                .description
+                .contains(&format!("{field}(first: 100)"))
+        );
+    }
+    assert!(requests[1].description.contains("dependents"));
+    assert!(requests[1].description.contains("more labels"));
+    assert!(!requests[2].description.contains("labels"));
+    assert!(!requests[2].description.contains("blockedBy"));
+    assert_eq!(requests[2].variables["number"], 1);
+}
+
+#[test]
+fn readiness_and_epic_closure_use_the_count_of_all_open_dependencies() {
+    let mut value = json!({
+        "number":1,"state":"OPEN","labels":{"nodes":[{"name":"repo:test"}]},
+        "blockedBy":{"nodes":[{"number":10,"state":"CLOSED"}]},
+        "issueDependenciesSummary":{"blockedBy":1}
+    });
+    let ticket = |v: &serde_json::Value| {
+        serde_json::from_value::<ticket::TicketNode>(v.clone())
+            .unwrap()
+            .ticket()
+    };
+    assert!(!ticket(&value).is_ready());
+    value["issueDependenciesSummary"]["blockedBy"] = json!(0);
+    assert!(ticket(&value).is_ready());
+    let parent = json!({"number":2,"state":"OPEN","issueDependenciesSummary":{"blockedBy":1}});
+    value["parent"] = parent.clone();
+    assert!(!ticket(&value).is_ready());
+    value["parent"] = json!({"number":3,"state":"OPEN","parent":parent});
+    assert!(!ticket(&value).is_ready());
+    value["parent"]["parent"]["state"] = json!("CLOSED");
+    assert!(ticket(&value).is_ready());
+    value["labels"]["nodes"] = json!([{"name":"repo:test"},{"name":"epic"}]);
+    value["subIssueStates"] = json!({"nodes":[{"state":"CLOSED"}]});
+    assert!(ticket(&value).is_closable());
+    value["issueDependenciesSummary"]["blockedBy"] = json!(1);
+    assert!(!ticket(&value).is_closable());
+}
+
+#[tokio::test]
+async fn inspection_returns_an_error_if_an_unfinished_page_is_missing() {
+    let run = scratch([
+        route(
+            "n1: issue",
+            json!({"data":{"repository":{"isPrivate":true,
+                "n1":{"labels":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"missing"}}}
+            }}})
+            .to_string(),
+        ),
+        route(
+            "missing",
+            json!({"data":{"repository":{"isPrivate":true,"issue":{}}}}).to_string(),
+        ),
+    ]);
+    let error = run.client.inspect_tickets(&[1]).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("labels on ticket #1: missing page")
+    );
+    assert_eq!(run.github.count(), 2);
+}
+
+#[tokio::test]
+async fn inspection_rejects_a_page_that_cannot_advance() {
+    let page = json!({"blocking":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"stuck"}}});
+    let run = scratch([
+        route(
+            "n1: issue",
+            json!({"data":{"repository":{"isPrivate":true,"n1":page}}}).to_string(),
+        ),
+        route(
+            "stuck",
+            json!({"data":{"repository":{"isPrivate":true,"issue":page}}}).to_string(),
+        )
+        .once(),
+    ]);
+    let error = run.client.inspect_tickets(&[1]).await.unwrap_err();
+    assert!(error.to_string().contains("blocking"));
+    assert_eq!(run.github.count(), 2);
+}
+
 struct Scratch {
     client: Client,
     github: Arc<GitHub>,
